@@ -1,20 +1,11 @@
 import { useState } from "react";
 import { Link, NavLink, Outlet } from "react-router";
-import {
-  LayoutDashboard, Film, DollarSign, Users, Receipt,
-  ChevronLeft, ChevronRight, Home, Menu, X, LogOut
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Home, Menu, X, LogOut } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { Toaster } from "sonner";
+import { SidebarNav } from "@/components/layout/SidebarNav";
 
-const ADMIN_NAV = [
-  { label: "Dashboard", to: "/admin", icon: LayoutDashboard, end: true },
-  { label: "Content", to: "/admin/content", icon: Film },
-  { label: "Pricing", to: "/admin/pricing", icon: DollarSign },
-  { label: "Users", to: "/admin/users", icon: Users },
-  { label: "Transactions", to: "/admin/transactions", icon: Receipt },
-];
-
+/** Layout admin: sidebar collapse duoc + header admin. Render tu RequireAdmin (da qua role check). */
 export default function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -35,15 +26,7 @@ export default function AdminLayout() {
         </button>
       </div>
 
-      <nav className="flex-1 p-3 space-y-1">
-        {ADMIN_NAV.map(({ label, to, icon: Icon, end }) => (
-          <NavLink key={to} to={to} end={end}
-            className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${isActive ? "bg-primary/15 text-primary border border-primary/20" : "text-muted-foreground hover:text-foreground hover:bg-muted"} ${collapsed ? "justify-center" : ""}`}>
-            <Icon className="w-4 h-4 flex-shrink-0" />
-            {!collapsed && <span>{label}</span>}
-          </NavLink>
-        ))}
-      </nav>
+      <SidebarNav collapsed={collapsed} />
 
       <div className="p-3 border-t border-border space-y-1">
         <NavLink to="/" className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
@@ -87,14 +70,7 @@ export default function AdminLayout() {
                 <span className="font-black text-lg"><span className="text-primary">Cine</span><span className="text-foreground">Vault</span></span>
                 <button onClick={() => setMobileOpen(false)}><X className="w-5 h-5 text-muted-foreground" /></button>
               </div>
-              <nav className="flex-1 p-3 space-y-1">
-                {ADMIN_NAV.map(({ label, to, icon: Icon, end }) => (
-                  <NavLink key={to} to={to} end={end} onClick={() => setMobileOpen(false)}
-                    className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${isActive ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-muted"}`}>
-                    <Icon className="w-4 h-4" />{label}
-                  </NavLink>
-                ))}
-              </nav>
+              <SidebarNav onNavigate={() => setMobileOpen(false)} />
             </div>
             <div className="flex-1 bg-black/50" onClick={() => setMobileOpen(false)} />
           </div>
