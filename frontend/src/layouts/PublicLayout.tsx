@@ -185,7 +185,8 @@ export default function PublicLayout() {
         )}
       </header>
 
-      {/* Dev switcher */}
+      {/* Dev switcher - chi hien o dev mode (spec muc 2: khong hien trong production) */}
+      {import.meta.env.DEV && (
       <div className="fixed bottom-4 left-4 z-50">
         <div className="relative">
           <button onClick={() => setDevMenuOpen((o) => !o)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card border border-border shadow-lg text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors">
@@ -205,6 +206,7 @@ export default function PublicLayout() {
           )}
         </div>
       </div>
+      )}
 
       {/* Page content */}
       <main>
