@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import { Search, ChevronRight, AlertTriangle } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
-import { MOCK_TRANSACTIONS } from "@/mocks/transactions";
+import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
 import { MOCK_USERS } from "@/mocks/users";
 import type { WalletTransaction } from "@/types";
 import { toast } from "sonner";

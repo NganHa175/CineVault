@@ -8,7 +8,7 @@ import {
   ms72, ms73, ms74, ms75, ms76, ms77,
   cast0, cast1, cast2, cast3, cast4,
   kantaraHero,
-} from "@/app/images";
+} from "./images";
 
 const CAST_KANTARA = [
   { name: "Rishabh Shetty", role: "Actor / Director", photoUrl: cast0 },
@@ -597,4 +597,3 @@ export const MOCK_SERIES: Series[] = [
 
 export const ALL_GENRES = ["Action", "Adventure", "Comedy", "Crime", "Drama", "Fantasy", "Horror", "Romance", "SciFi", "Thriller", "Western"];
 
-export const PREMIUM_PRICE = 99000; // VND / month

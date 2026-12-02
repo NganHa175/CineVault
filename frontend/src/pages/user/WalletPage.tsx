@@ -3,9 +3,10 @@ import { Plus, ArrowUpRight, ArrowDownLeft, Receipt } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
-import { MOCK_TRANSACTIONS } from "@/mocks/transactions";
+import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
 import type { WalletTransaction } from "@/types";
 import { toast } from "sonner";
+import { formatVND } from "@/lib/format";
 
 const TOP_UP_AMOUNTS = [20000, 50000, 100000];
 
@@ -38,7 +39,7 @@ export default function WalletPage() {
     setProcessing(true);
     setTimeout(() => {
       addFunds(amt);
-      toast.success(`${amt.toLocaleString("vi-VN")} VND added to your wallet!`);
+      toast.success(`${formatVND(amt)} added to your wallet!`);
       setAddOpen(false);
       setSelectedAmount(null);
       setCustomAmount("");
@@ -99,7 +100,7 @@ export default function WalletPage() {
                   </div>
                   <div className="text-right flex-shrink-0">
                     <p className={`font-bold text-sm ${isCredit ? "text-emerald-400" : "text-red-400"}`}>
-                      {isCredit ? "+" : ""}{tx.amount.toLocaleString("vi-VN")} VND
+                      {isCredit ? "+" : ""}{formatVND(tx.amount)}
                     </p>
                     <p className="text-muted-foreground text-xs">{tx.status}</p>
                   </div>
@@ -139,9 +140,9 @@ export default function WalletPage() {
               ["ID", detailTx.id],
               ["Type", TYPE_LABELS[detailTx.type]],
               ["Status", detailTx.status],
-              ["Amount", `${detailTx.amount > 0 ? "+" : ""}${detailTx.amount.toLocaleString("vi-VN")} VND`],
-              ["Balance Before", `${detailTx.balanceBefore.toLocaleString("vi-VN")} VND`],
-              ["Balance After", `${detailTx.balanceAfter.toLocaleString("vi-VN")} VND`],
+              ["Amount", `${detailTx.amount > 0 ? "+" : ""}${formatVND(detailTx.amount)}`],
+              ["Balance Before", `${formatVND(detailTx.balanceBefore)}`],
+              ["Balance After", `${formatVND(detailTx.balanceAfter)}`],
               detailTx.relatedContentTitle ? ["Content", detailTx.relatedContentTitle] : null,
               detailTx.purchasedDurationHours ? ["Duration", `${detailTx.purchasedDurationHours}h`] : null,
               detailTx.reason ? ["Reason", detailTx.reason] : null,

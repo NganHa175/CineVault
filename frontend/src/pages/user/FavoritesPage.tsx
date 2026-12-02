@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Heart, Trash2 } from "lucide-react";
 import { Link } from "react-router";
 import { useAuth } from "@/hooks/useAuth";
-import { MOCK_FAVORITES } from "@/mocks/transactions";
+import { MOCK_FAVORITES } from "@/mocks/collections";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
 
 export default function FavoritesPage() {

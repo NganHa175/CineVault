@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router";
 import { ChevronLeft, Save, Lock, Unlock, Eye, EyeOff } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { MOCK_MOVIES } from "@/mocks/movies";
-import { MOCK_PRICE_PRESETS } from "@/mocks/transactions";
+import { MOCK_PRICE_PRESETS } from "@/mocks/pricing";
 import type { PublicationStatus, AccessMode, PriceSource } from "@/types";
 import { toast } from "sonner";
 

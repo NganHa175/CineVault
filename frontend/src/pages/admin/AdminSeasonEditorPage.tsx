@@ -4,7 +4,7 @@ import { ChevronLeft, Save, Lock, Unlock, Eye, EyeOff, AlertTriangle, Edit } fro
 import Button from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { MOCK_SERIES } from "@/mocks/movies";
-import { MOCK_PRICE_PRESETS } from "@/mocks/transactions";
+import { MOCK_PRICE_PRESETS } from "@/mocks/pricing";
 import type { Episode, PublicationStatus, AccessMode, PriceSource, EpisodeSettingSource } from "@/types";
 import { toast } from "sonner";
 

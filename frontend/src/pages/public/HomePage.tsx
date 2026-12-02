@@ -12,9 +12,10 @@ import { HorizontalScroll } from "@/features/movies/HorizontalScroll";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
 import { useAuth } from "@/hooks/useAuth";
-import { MOCK_MOVIES, PREMIUM_PRICE } from "@/mocks/movies";
+import { MOCK_MOVIES } from "@/mocks/movies";
+import { PREMIUM_PRICE } from "@/mocks/pricing";
 import { HOME_FEATURES, PREMIUM_BENEFITS, WALLET_BENEFITS } from "@/mocks/homeData";
-import { MOCK_WATCH_HISTORY } from "@/mocks/transactions";
+import { MOCK_WATCH_HISTORY } from "@/mocks/collections";
 import type { Movie, Series } from "@/types";
 
 const FEATURE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {

@@ -1,5 +1,5 @@
 import { type ButtonHTMLAttributes, forwardRef } from "react";
-import { clsx } from "clsx";
+import { cn } from "@/lib/utils";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "outline";
 type Size = "sm" | "md" | "lg";
@@ -33,7 +33,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
     <button
       ref={ref}
       disabled={disabled || loading}
-      className={clsx(
+      className={cn(
         "inline-flex items-center justify-center font-semibold transition-all duration-200",
         "focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-offset-background",
         "disabled:opacity-50 disabled:pointer-events-none select-none",

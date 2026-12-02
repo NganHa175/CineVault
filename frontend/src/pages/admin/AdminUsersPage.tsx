@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Search, Lock, Unlock, Crown, ChevronRight } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { MOCK_USERS } from "@/mocks/users";
-import { MOCK_TRANSACTIONS } from "@/mocks/transactions";
+import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
 import type { User } from "@/types";
 import { toast } from "sonner";
 

@@ -1,4 +1,5 @@
-import { clsx } from "clsx";
+import { cn } from "@/lib/utils";
+import { formatVND } from "@/lib/format";
 import { Crown, Lock } from "lucide-react";
 
 type BadgeVariant = "default" | "primary" | "premium" | "lock" | "free" | "success" | "warning" | "error" | "muted";
@@ -23,7 +24,7 @@ const variantClasses: Record<BadgeVariant, string> = {
 
 export function Badge({ variant = "default", children, className }: BadgeProps) {
   return (
-    <span className={clsx("inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold", variantClasses[variant], className)}>
+    <span className={cn("inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold", variantClasses[variant], className)}>
       {children}
     </span>
   );
@@ -41,7 +42,7 @@ export function LockBadge({ price, className }: { price?: number; className?: st
   return (
     <Badge variant="lock" className={className}>
       <Lock className="w-3 h-3" />
-      {price !== undefined ? `${price.toLocaleString("vi-VN")} VND` : "Locked"}
+      {price !== undefined ? formatVND(price) : "Locked"}
     </Badge>
   );
 }
@@ -56,8 +57,8 @@ export function FreeBadge({ className }: { className?: string }) {
 
 export function WalletBalanceBadge({ balance, className }: { balance: number; className?: string }) {
   return (
-    <span className={clsx("inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-muted border border-border text-foreground", className)}>
-      Wallet: {balance.toLocaleString("vi-VN")} VND
+    <span className={cn("inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-muted border border-border text-foreground", className)}>
+      Wallet: {formatVND(balance)}
     </span>
   );
 }

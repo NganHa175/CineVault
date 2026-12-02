@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus, Edit, Trash2, AlertTriangle, Check } from "lucide-react";
 import { Modal, ConfirmDialog } from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
-import { MOCK_PRICE_PRESETS } from "@/mocks/transactions";
+import { MOCK_PRICE_PRESETS } from "@/mocks/pricing";
 import type { PricePreset } from "@/types";
 import { toast } from "sonner";
 

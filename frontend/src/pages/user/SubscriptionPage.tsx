@@ -3,9 +3,10 @@ import { Crown, Check, Clock, AlertTriangle, Wallet } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { useAuth } from "@/hooks/useAuth";
-import { PREMIUM_PRICE } from "@/mocks/movies";
+import { PREMIUM_PRICE } from "@/mocks/pricing";
 import { PREMIUM_BENEFITS } from "@/mocks/homeData";
 import { toast } from "sonner";
+import { formatVND } from "@/lib/format";
 import { useNavigate } from "react-router";
 
 export default function SubscriptionPage() {
@@ -98,7 +99,7 @@ export default function SubscriptionPage() {
             <Wallet className="w-4 h-4 text-muted-foreground flex-shrink-0" />
             <span className="text-muted-foreground">Wallet:</span>
             <span className={`font-semibold ${insufficient ? "text-red-400" : "text-foreground"}`}>
-              {balance.toLocaleString("vi-VN")} VND
+              {formatVND(balance)}
             </span>
             {insufficient && <span className="text-red-400 text-xs ml-auto">Insufficient</span>}
           </div>
@@ -131,22 +132,22 @@ export default function SubscriptionPage() {
           <div className="flex flex-col items-center gap-4 text-center">
             <AlertTriangle className="w-10 h-10 text-amber-400" />
             <p className="text-foreground font-semibold">Insufficient wallet balance</p>
-            <p className="text-muted-foreground text-sm">You need {PREMIUM_PRICE.toLocaleString("vi-VN")} VND but only have {balance.toLocaleString("vi-VN")} VND.</p>
+            <p className="text-muted-foreground text-sm">You need {formatVND(PREMIUM_PRICE)} but only have {formatVND(balance)}.</p>
             <Button fullWidth onClick={() => { setConfirmOpen(false); navigate("/wallet"); }}>Add Funds</Button>
           </div>
         ) : (
           <>
             <p className="text-muted-foreground text-sm mb-4">
-              You are about to subscribe to <strong className="text-foreground">CineVault Premium</strong> for {PREMIUM_PRICE.toLocaleString("vi-VN")} VND.
+              You are about to subscribe to <strong className="text-foreground">CineVault Premium</strong> for {formatVND(PREMIUM_PRICE)}.
               Access will remain active for 1 month. This payment is non-refundable and will be deducted from your wallet.
             </p>
             <div className="flex justify-between text-sm mb-4">
               <span className="text-muted-foreground">Amount</span>
-              <span className="text-foreground font-semibold">{PREMIUM_PRICE.toLocaleString("vi-VN")} VND</span>
+              <span className="text-foreground font-semibold">{formatVND(PREMIUM_PRICE)}</span>
             </div>
             <div className="flex justify-between text-sm border-t border-border pt-3 mb-6">
               <span className="text-muted-foreground">Remaining balance</span>
-              <span className="text-foreground font-semibold">{(balance - PREMIUM_PRICE).toLocaleString("vi-VN")} VND</span>
+              <span className="text-foreground font-semibold">{formatVND(balance - PREMIUM_PRICE)}</span>
             </div>
             <div className="flex gap-3">
               <Button fullWidth variant="ghost" onClick={() => setConfirmOpen(false)}>Cancel</Button>

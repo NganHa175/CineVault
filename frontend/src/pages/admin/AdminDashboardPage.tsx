@@ -2,7 +2,7 @@ import { Users, Film, Crown, Receipt, TrendingUp, Tv } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line } from "recharts";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
 import { MOCK_USERS } from "@/mocks/users";
-import { MOCK_TRANSACTIONS } from "@/mocks/transactions";
+import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
 
 const revenueData = [
   { month: "Mar", revenue: 450000 },

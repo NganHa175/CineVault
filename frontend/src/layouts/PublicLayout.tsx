@@ -5,6 +5,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { WalletBalanceBadge, PremiumBadge } from "@/components/ui/Badge";
 import type { MockUserState } from "@/types";
 import { Toaster } from "sonner";
+import { formatVND } from "@/lib/format";
 
 const NAV_LINKS = [
   { label: "Home", to: "/" },
@@ -167,7 +168,7 @@ export default function PublicLayout() {
             {isAuthenticated ? (
               <>
                 <Link to="/wallet" onClick={() => setMobileOpen(false)} className="px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted">
-                  Wallet · {currentUser!.walletBalance.toLocaleString("vi-VN")} VND
+                  Wallet · {formatVND(currentUser!.walletBalance)}
                 </Link>
                 <button onClick={() => { setMockState("GUEST"); setMobileOpen(false); }} className="px-3 py-2 rounded-lg text-sm font-medium text-red-400 hover:bg-muted text-left">
                   Sign Out

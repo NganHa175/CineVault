@@ -3,7 +3,7 @@ import { History, Trash2, Play, Clock } from "lucide-react";
 import { Link } from "react-router";
 import { ConfirmDialog } from "@/components/ui/Modal";
 import { useAuth } from "@/hooks/useAuth";
-import { MOCK_WATCH_HISTORY } from "@/mocks/transactions";
+import { MOCK_WATCH_HISTORY } from "@/mocks/collections";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
 
 export default function HistoryPage() {

@@ -1,7 +1,8 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { AuthState, MockUserState, User, ContentAccess, AccessMode, PublicationStatus } from "@/types";
 import { USER_BY_STATE } from "@/mocks/users";
-import { MOCK_CONTENT_ACCESS, MOCK_TRANSACTIONS } from "@/mocks/transactions";
+import { MOCK_CONTENT_ACCESS } from "@/mocks/collections";
+import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
 
 type AuthContextValue = AuthState;
 
