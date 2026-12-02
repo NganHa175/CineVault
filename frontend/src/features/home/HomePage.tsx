@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
-import { Play, Compass, Unlock, Crown, Clock, Sparkles, Wallet } from "lucide-react";
+import { useNavigate } from "react-router";
+import { Play, Compass, Unlock, Crown, Sparkles, Wallet } from "lucide-react";
 import PosterMosaic from "./PosterMosaic";
 import CategorySection from "./CategorySection";
 import FAQSection from "./FAQSection";
@@ -12,7 +12,7 @@ import { HorizontalScroll } from "@/features/movies/HorizontalScroll";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
 import { useAuth } from "@/hooks/useAuth";
-import { MOCK_MOVIES, MOCK_SERIES, PREMIUM_PRICE } from "@/mocks/movies";
+import { MOCK_MOVIES, PREMIUM_PRICE } from "@/mocks/movies";
 import { HOME_FEATURES, PREMIUM_BENEFITS, WALLET_BENEFITS } from "@/mocks/homeData";
 import { MOCK_WATCH_HISTORY } from "@/mocks/transactions";
 import type { Movie, Series } from "@/types";
@@ -24,7 +24,7 @@ const FEATURE_ICONS: Record<string, React.ComponentType<{ className?: string }>>
 export default function HomePage() {
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [unlockTarget, setUnlockTarget] = useState<{ movie: Movie | Series; type: "movie" | "series" } | null>(null);
-  const { isAuthenticated, hasPremium, currentUser } = useAuth();
+  const { isAuthenticated, currentUser } = useAuth();
   const navigate = useNavigate();
 
   const featuredMovies = MOCK_MOVIES.filter((m) => m.isFeatured && m.publicationStatus === "PUBLISHED");

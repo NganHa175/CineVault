@@ -2,7 +2,7 @@ import type { Movie, Series } from "@/types";
 import {
   p00, p01, p02, p03, p04, p05, p06, p07, p08,
   p09, p10, p11, p12, p13, p14, p15, p16, p17,
-  p18, p19, p20, p21, p22, p23, p24, p25, p26,
+  p18, p19, p20, p21, p22,
   ms54, ms55, ms56, ms57, ms58, ms59, ms60, ms61,
   ms62, ms63, ms64, ms65, ms66, ms67, ms68, ms69,
   ms72, ms73, ms74, ms75, ms76, ms77,

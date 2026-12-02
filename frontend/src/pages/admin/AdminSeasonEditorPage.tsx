@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams, useNavigate } from "react-router";
 import { ChevronLeft, Save, Lock, Unlock, Eye, EyeOff, AlertTriangle, Edit } from "lucide-react";
 import Button from "@/components/ui/Button";
-import { ConfirmDialog, Modal } from "@/components/ui/Modal";
+import { Modal } from "@/components/ui/Modal";
 import { MOCK_SERIES } from "@/mocks/movies";
 import { MOCK_PRICE_PRESETS } from "@/mocks/transactions";
 import type { Episode, PublicationStatus, AccessMode, PriceSource, EpisodeSettingSource } from "@/types";
@@ -42,7 +42,14 @@ export default function AdminSeasonEditorPage() {
   function saveEpisode() {
     if (!editingEp) return;
     setEpisodes((prev) => prev.map((e) => e.id === editingEp.id ? {
-      ...e, ...epForm, resolvedPrice: epForm.priceSource === "PRESET_1" ? presets[0]?.amount ?? 0 : epForm.priceSource === "PRESET_2" ? presets[1]?.amount ?? 0 : Number(epForm.customPrice), settingSource: "OVERRIDE" as EpisodeSettingSource,
+      ...e,
+      accessMode: epForm.accessMode,
+      priceSource: epForm.priceSource,
+      publicationStatus: epForm.publicationStatus,
+      customPrice: epForm.customPrice ? Number(epForm.customPrice) : undefined,
+      unlockDurationHours: Number(epForm.unlockDurationHours),
+      resolvedPrice: epForm.priceSource === "PRESET_1" ? presets[0]?.amount ?? 0 : epForm.priceSource === "PRESET_2" ? presets[1]?.amount ?? 0 : Number(epForm.customPrice),
+      settingSource: "OVERRIDE" as EpisodeSettingSource,
     } : e));
     setEditingEp(null);
     toast.success("Episode updated");

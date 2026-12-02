@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, ArrowUpRight, ArrowDownLeft, TrendingUp, Receipt, Info } from "lucide-react";
+import { Plus, ArrowUpRight, ArrowDownLeft, Receipt } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
@@ -146,7 +146,7 @@ export default function WalletPage() {
               detailTx.purchasedDurationHours ? ["Duration", `${detailTx.purchasedDurationHours}h`] : null,
               detailTx.reason ? ["Reason", detailTx.reason] : null,
               ["Date", new Date(detailTx.createdAt).toLocaleString()],
-            ].filter(Boolean).map(([label, value]) => (
+            ].filter((row): row is [string, string] => row !== null).map(([label, value]) => (
               <div key={label} className="flex justify-between gap-4">
                 <span className="text-muted-foreground">{label}</span>
                 <span className="text-foreground font-medium text-right">{value}</span>

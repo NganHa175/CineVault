@@ -3,7 +3,6 @@ import { useSearchParams } from "react-router";
 import { Search, SlidersHorizontal, X } from "lucide-react";
 import MovieCard from "./MovieCard";
 import UnlockModal from "./UnlockModal";
-import { Skeleton } from "@/components/ui/Skeleton";
 import { MOCK_MOVIES, ALL_GENRES } from "@/mocks/movies";
 import type { Movie } from "@/types";
 
@@ -17,7 +16,7 @@ const SORT_OPTIONS = [
 const YEARS = Array.from(new Set(MOCK_MOVIES.map((m) => m.releaseYear))).sort((a, b) => b - a);
 
 export default function MoviesPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const [search, setSearch] = useState(searchParams.get("q") ?? "");
   const [genre, setGenre] = useState(searchParams.get("genre") ?? "");
   const [year, setYear] = useState("");

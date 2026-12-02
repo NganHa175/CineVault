@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { useNavigate } from "react-router";
 
 export default function SubscriptionPage() {
-  const { currentUser, hasPremium, isAuthenticated, addFunds } = useAuth();
+  const { currentUser, hasPremium, isAuthenticated } = useAuth();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const navigate = useNavigate();

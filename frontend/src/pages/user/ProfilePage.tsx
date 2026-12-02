@@ -1,4 +1,4 @@
-import { Crown, User, Mail, Shield, Clock } from "lucide-react";
+import { User, Mail, Shield, Clock } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { PremiumBadge } from "@/components/ui/Badge";
 import { Link } from "react-router";

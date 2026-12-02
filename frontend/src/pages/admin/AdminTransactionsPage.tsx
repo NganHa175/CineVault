@@ -121,7 +121,7 @@ export default function AdminTransactionsPage() {
               detailTx.purchasedDurationHours ? ["Duration", `${detailTx.purchasedDurationHours}h`] : null,
               detailTx.reason ? ["Reason", detailTx.reason] : null,
               ["Date", new Date(detailTx.createdAt).toLocaleString()],
-            ].filter(Boolean).map(([k, v]) => (
+            ].filter((row): row is [string, string] => row !== null).map(([k, v]) => (
               <div key={k} className="flex justify-between gap-4">
                 <span className="text-muted-foreground">{k}</span>
                 <span className="text-foreground font-medium text-right break-all">{v}</span>

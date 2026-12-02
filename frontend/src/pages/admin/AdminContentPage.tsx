@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import { Search, Edit, Eye, EyeOff, Lock, Unlock, Film, Tv } from "lucide-react";
 import { Link } from "react-router";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
-import type { Movie, PublicationStatus, AccessMode } from "@/types";
+import type { PublicationStatus, AccessMode } from "@/types";
 import { toast } from "sonner";
 
 type ContentItem = { id: string; title: string; type: "MOVIE" | "SERIES"; genres: string[]; releaseYear: number; publicationStatus: PublicationStatus; accessMode: AccessMode; resolvedPrice: number; popularity: number; };

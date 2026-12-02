@@ -22,7 +22,6 @@ export default function WatchPage() {
 
   let content: Movie | Episode | null = null;
   let title = "";
-  let contentType: "MOVIE" | "EPISODE" = "MOVIE";
   let accessMode: "FREE" | "LOCKED" = "FREE";
   let resolvedPrice = 0;
   let durationHours = 0;
@@ -44,7 +43,6 @@ export default function WatchPage() {
       content = found.ep;
       const ep = found.ep;
       title = `${found.series.title} – ${ep.title}`;
-      contentType = "EPISODE";
       accessMode = ep.accessMode;
       resolvedPrice = ep.resolvedPrice;
       durationHours = ep.unlockDurationHours;

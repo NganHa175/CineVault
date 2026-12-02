@@ -1,4 +1,4 @@
-import { Lock, Star, Play, Heart, Clock } from "lucide-react";
+import { Lock, Star, Play, Clock } from "lucide-react";
 import { clsx } from "clsx";
 import { Link } from "react-router";
 import { useAuth } from "@/hooks/useAuth";
@@ -15,7 +15,7 @@ interface MovieCardProps {
 }
 
 export default function MovieCard({ item, type, onUnlock, showProgress, progressSeconds = 0, totalSeconds = 1, className }: MovieCardProps) {
-  const { canWatch, hasPremium, getAccess, isAuthenticated } = useAuth();
+  const { hasPremium, getAccess, isAuthenticated } = useAuth();
 
   const isMovie = type === "movie";
   const movie = isMovie ? (item as Movie) : null;
@@ -26,7 +26,6 @@ export default function MovieCard({ item, type, onUnlock, showProgress, progress
   const contentId = item.id;
 
   const access = getAccess(contentId);
-  const watchable = canWatch({ accessMode, publicationStatus: item.publicationStatus, contentId });
   const isLocked = accessMode === "LOCKED" && !hasPremium && !access;
   const isFree = accessMode === "FREE";
 

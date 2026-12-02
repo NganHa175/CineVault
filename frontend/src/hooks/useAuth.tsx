@@ -11,7 +11,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [mockState, setMockStateInternal] = useState<MockUserState>("GUEST");
   const [userOverride, setUserOverride] = useState<User | null>(null);
   const [contentAccess, setContentAccess] = useState<ContentAccess[]>(MOCK_CONTENT_ACCESS);
-  const [transactions, setTransactions] = useState(MOCK_TRANSACTIONS);
+  const [, setTransactions] = useState(MOCK_TRANSACTIONS);
 
   const baseUser = USER_BY_STATE[mockState] ?? null;
   const currentUser: User | null = userOverride ?? baseUser;

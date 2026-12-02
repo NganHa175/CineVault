@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useParams, Link, useNavigate } from "react-router";
-import { Play, Star, Heart, Lock, Check, Crown, ChevronLeft, Calendar, User, ChevronDown } from "lucide-react";
+import { Play, Star, Heart, Lock, Check, Crown, Calendar, User } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
 import TrailerModal from "@/features/movies/TrailerModal";
@@ -93,7 +93,6 @@ export default function SeriesDetailPage() {
           <div className="space-y-3">
             {season.episodes.map((ep) => {
               const epAccess = getAccess(ep.id);
-              const watchable = canWatch({ accessMode: ep.accessMode, publicationStatus: ep.publicationStatus, contentId: ep.id });
               const isLocked = ep.accessMode === "LOCKED" && !hasPremium && !epAccess;
 
               return (

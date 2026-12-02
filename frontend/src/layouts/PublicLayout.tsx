@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link, NavLink, Outlet, useNavigate, useLocation } from "react-router";
-import { Search, Bell, Menu, X, Sun, Moon, Crown, ChevronDown, LogOut, User, Wallet, History, Heart } from "lucide-react";
+import { Search, Bell, Menu, X, Sun, Moon, ChevronDown, LogOut, User, Wallet, History, Heart } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { WalletBalanceBadge, PremiumBadge } from "@/components/ui/Badge";
 import type { MockUserState } from "@/types";

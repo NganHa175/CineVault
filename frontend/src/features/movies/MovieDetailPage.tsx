@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useParams, Link, useNavigate } from "react-router";
-import { Play, Star, Clock, Heart, Share2, Lock, Check, Crown, ChevronLeft, Calendar, User } from "lucide-react";
+import { Play, Star, Clock, Heart, Lock, Check, Crown, ChevronLeft, Calendar, User } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
 import TrailerModal from "./TrailerModal";
@@ -12,7 +12,7 @@ import { MOCK_MOVIES } from "@/mocks/movies";
 
 export default function MovieDetailPage() {
   const { movieId } = useParams<{ movieId: string }>();
-  const { canWatch, isAuthenticated, hasPremium, getAccess, isAdmin } = useAuth();
+  const { canWatch, isAuthenticated, hasPremium, getAccess } = useAuth();
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [unlockOpen, setUnlockOpen] = useState(false);
   const [favorited, setFavorited] = useState(false);
@@ -31,11 +31,11 @@ export default function MovieDetailPage() {
   const access = getAccess(movie.id);
   const watchable = canWatch({ accessMode: movie.accessMode, publicationStatus: movie.publicationStatus, contentId: movie.id });
   const isLocked = movie.accessMode === "LOCKED" && !hasPremium && !access;
-  const hasExpired = !access && movie.accessMode === "LOCKED";
 
   const similar = MOCK_MOVIES.filter((m) => m.id !== movie.id && m.genres.some((g) => movie.genres.includes(g))).slice(0, 8);
 
   function handleWatch() {
+    if (!movie) return;
     if (!isAuthenticated) { navigate("/login"); return; }
     if (watchable) navigate(`/watch/movie/${movie.id}`);
     else setUnlockOpen(true);

@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router";
+import { Link, NavLink, Outlet } from "react-router";
 import {
   LayoutDashboard, Film, DollarSign, Users, Receipt,
-  ChevronLeft, ChevronRight, Home, Menu, X, LogOut, ChevronDown
+  ChevronLeft, ChevronRight, Home, Menu, X, LogOut
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { Toaster } from "sonner";
@@ -19,7 +19,6 @@ export default function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const { currentUser, setMockState } = useAuth();
-  const navigate = useNavigate();
 
   const sidebar = (
     <aside className={`flex flex-col h-full bg-card border-r border-border transition-all duration-300 ${collapsed ? "w-16" : "w-56"}`}>
