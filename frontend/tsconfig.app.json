@@ -17,7 +17,6 @@
     "jsx": "react-jsx",
 
     /* Alias duong dan "@/..." tro vao "src/..." nhu UI goc */
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     },
