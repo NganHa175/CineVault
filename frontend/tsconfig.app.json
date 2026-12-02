@@ -16,6 +16,9 @@
     "noEmit": true,
     "jsx": "react-jsx",
 
+    /* Type safety - bat buoc cho du an */
+    "strict": true,
+
     /* Alias duong dan "@/..." tro vao "src/..." nhu UI goc */
     "paths": {
       "@/*": ["./src/*"]

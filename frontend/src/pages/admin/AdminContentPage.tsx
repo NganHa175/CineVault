@@ -15,12 +15,11 @@ export default function AdminContentPage() {
   const [statuses, setStatuses] = useState<Record<string, PublicationStatus>>({});
   const [accessModes, setAccessModes] = useState<Record<string, AccessMode>>({});
 
-  const allItems: ContentItem[] = [
+  const filtered = useMemo(() => {
+    const allItems: ContentItem[] = [
     ...MOCK_MOVIES.map((m) => ({ id: m.id, title: m.title, type: "MOVIE" as const, genres: m.genres, releaseYear: m.releaseYear, publicationStatus: statuses[m.id] ?? m.publicationStatus, accessMode: accessModes[m.id] ?? m.accessMode, resolvedPrice: m.resolvedPrice, popularity: m.popularity })),
     ...MOCK_SERIES.map((s) => ({ id: s.id, title: s.title, type: "SERIES" as const, genres: s.genres, releaseYear: s.releaseYear, publicationStatus: statuses[s.id] ?? s.publicationStatus, accessMode: accessModes[s.id] ?? s.defaultAccessMode, resolvedPrice: 0, popularity: s.popularity })),
   ];
-
-  const filtered = useMemo(() => {
     return allItems.filter((item) => {
       if (search && !item.title.toLowerCase().includes(search.toLowerCase())) return false;
       if (typeFilter !== "ALL" && item.type !== typeFilter) return false;
@@ -28,7 +27,7 @@ export default function AdminContentPage() {
       if (accessFilter !== "ALL" && item.accessMode !== accessFilter) return false;
       return true;
     }).sort((a, b) => b.popularity - a.popularity);
-  }, [search, typeFilter, pubFilter, accessFilter, allItems]);
+  }, [search, typeFilter, pubFilter, accessFilter, statuses, accessModes]);
 
   function togglePub(id: string, current: PublicationStatus) {
     const next: PublicationStatus = current === "PUBLISHED" ? "HIDDEN" : "PUBLISHED";

@@ -29,7 +29,6 @@ export default function PublicLayout() {
 
   useEffect(() => {
     window.scrollTo({ top: 0 });
-    setMobileOpen(false);
   }, [location.pathname]);
 
   const DEV_STATES: { label: string; value: MockUserState }[] = [

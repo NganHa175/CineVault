@@ -3,7 +3,7 @@ import type { AuthState, MockUserState, User, ContentAccess, AccessMode, Publica
 import { USER_BY_STATE } from "@/mocks/users";
 import { MOCK_CONTENT_ACCESS, MOCK_TRANSACTIONS } from "@/mocks/transactions";
 
-interface AuthContextValue extends AuthState {}
+type AuthContextValue = AuthState;
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -101,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Context + hook trong cung 1 file la pattern chuan cua React Context
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
