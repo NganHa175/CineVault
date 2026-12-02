@@ -1,8 +1,8 @@
 import { useState, useMemo } from "react";
 import { useSearchParams } from "react-router";
 import { Search, SlidersHorizontal, X } from "lucide-react";
-import MovieCard from "./MovieCard";
-import UnlockModal from "./UnlockModal";
+import MovieCard from "@/features/movies/MovieCard";
+import UnlockModal from "@/features/movies/UnlockModal";
 import { MOCK_MOVIES, ALL_GENRES } from "@/mocks/movies";
 import type { Movie } from "@/types";
 

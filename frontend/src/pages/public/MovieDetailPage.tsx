@@ -3,10 +3,10 @@ import { useParams, Link, useNavigate } from "react-router";
 import { Play, Star, Clock, Heart, Lock, Check, Crown, ChevronLeft, Calendar, User } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
-import TrailerModal from "./TrailerModal";
-import UnlockModal from "./UnlockModal";
-import MovieCard from "./MovieCard";
-import { HorizontalScroll } from "./HorizontalScroll";
+import TrailerModal from "@/features/movies/TrailerModal";
+import UnlockModal from "@/features/movies/UnlockModal";
+import MovieCard from "@/features/movies/MovieCard";
+import { HorizontalScroll } from "@/features/movies/HorizontalScroll";
 import { useAuth } from "@/hooks/useAuth";
 import { MOCK_MOVIES } from "@/mocks/movies";
 

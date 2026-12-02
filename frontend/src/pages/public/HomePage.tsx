@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Play, Compass, Unlock, Crown, Sparkles, Wallet } from "lucide-react";
-import PosterMosaic from "./PosterMosaic";
-import CategorySection from "./CategorySection";
-import FAQSection from "./FAQSection";
-import CTABanner from "./CTABanner";
+import PosterMosaic from "@/features/home/PosterMosaic";
+import CategorySection from "@/features/home/CategorySection";
+import FAQSection from "@/features/home/FAQSection";
+import CTABanner from "@/features/home/CTABanner";
 import TrailerModal from "@/features/movies/TrailerModal";
 import UnlockModal from "@/features/movies/UnlockModal";
 import MovieCard from "@/features/movies/MovieCard";
