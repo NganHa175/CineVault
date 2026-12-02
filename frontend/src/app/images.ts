@@ -1,6 +1,6 @@
 // ── Shared posters ─────────────────────────────────────────────────────────────
 // Dùng picsum.photos thay cho PNG từ Figma (file binary chưa port được)
-// Khi có ảnh thật, thay URL này bằng file trong src/assets hoặc src/imports/
+// Khi có ảnh thật, thay URL này bằng file trong src/assets/
 
 const poster = (seed: string) => `https://picsum.photos/seed/cv-${seed}/400/600`;
 const square = (seed: string) => `https://picsum.photos/seed/cv-${seed}/400/400`;
