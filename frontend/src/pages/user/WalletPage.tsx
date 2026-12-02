@@ -7,6 +7,8 @@ import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
 import type { WalletTransaction } from "@/types";
 import { toast } from "sonner";
 import { formatVND } from "@/lib/format";
+import { Select } from "@/components/ui/Select";
+import { EmptyState } from "@/components/ui/Skeleton";
 
 const TOP_UP_AMOUNTS = [20000, 50000, 100000];
 
@@ -73,17 +75,11 @@ export default function WalletPage() {
       <div>
         <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
           <h2 className="text-lg font-bold text-foreground">Transaction History</h2>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="px-3 py-1.5 rounded-xl bg-muted border border-border text-sm text-foreground focus:outline-none">
-            <option value="">All Types</option>
-            {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
+          <Select value={filter} onChange={setFilter} style="muted" className="py-1.5" options={[{ value: "", label: "All Types" }, ...Object.entries(TYPE_LABELS).map(([v, l]) => ({ value: v, label: l }))]} />
         </div>
 
         {filtered.length === 0 ? (
-          <div className="flex flex-col items-center py-16 text-center gap-3">
-            <Receipt className="w-12 h-12 text-muted-foreground opacity-30" />
-            <p className="text-muted-foreground text-sm">No transactions yet</p>
-          </div>
+          <EmptyState icon={Receipt} title="No transactions yet" />
         ) : (
           <div className="space-y-2">
             {filtered.map((tx) => {

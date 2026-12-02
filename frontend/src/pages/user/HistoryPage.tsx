@@ -5,6 +5,7 @@ import { ConfirmDialog } from "@/components/ui/Modal";
 import { useAuth } from "@/hooks/useAuth";
 import { MOCK_WATCH_HISTORY } from "@/mocks/collections";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
+import { EmptyState } from "@/components/ui/Skeleton";
 
 export default function HistoryPage() {
   const { currentUser, isAuthenticated } = useAuth();
@@ -39,12 +40,12 @@ export default function HistoryPage() {
       </div>
 
       {history.length === 0 ? (
-        <div className="flex flex-col items-center py-20 text-center gap-4">
-          <History className="w-14 h-14 text-muted-foreground opacity-20" />
-          <h3 className="text-lg font-semibold text-foreground">No watch history</h3>
-          <p className="text-muted-foreground text-sm">Start watching to see your history here.</p>
-          <Link to="/movies" className="text-primary hover:underline text-sm">Browse Movies</Link>
-        </div>
+        <EmptyState
+          icon={History}
+          title="No watch history"
+          desc="Start watching to see your history here."
+          action={<Link to="/movies" className="text-primary hover:underline text-sm">Browse Movies</Link>}
+        />
       ) : (
         <div className="space-y-3">
           {history.map((h) => {

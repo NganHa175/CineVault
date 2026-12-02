@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { useAuth } from "@/hooks/useAuth";
 import { MOCK_FAVORITES } from "@/mocks/collections";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
+import { EmptyState } from "@/components/ui/Skeleton";
 
 export default function FavoritesPage() {
   const { currentUser, isAuthenticated } = useAuth();
@@ -33,12 +34,12 @@ export default function FavoritesPage() {
       </h1>
 
       {favorites.length === 0 ? (
-        <div className="flex flex-col items-center py-20 text-center gap-4">
-          <Heart className="w-14 h-14 text-muted-foreground opacity-20" />
-          <h3 className="text-lg font-semibold text-foreground">No favorites yet</h3>
-          <p className="text-muted-foreground text-sm">Browse movies and series and save what you love.</p>
-          <Link to="/movies" className="text-primary hover:underline text-sm">Explore Movies</Link>
-        </div>
+        <EmptyState
+          icon={Heart}
+          title="No favorites yet"
+          desc="Browse movies and series and save what you love."
+          action={<Link to="/movies" className="text-primary hover:underline text-sm">Explore Movies</Link>}
+        />
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-4">
           {favorites.map((fav) => {

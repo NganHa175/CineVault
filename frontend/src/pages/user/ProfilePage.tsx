@@ -2,6 +2,7 @@ import { User, Mail, Shield, Clock } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { PremiumBadge } from "@/components/ui/Badge";
 import { Link } from "react-router";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 
 export default function ProfilePage() {
   const { currentUser, isAuthenticated, hasPremium } = useAuth();
@@ -23,9 +24,7 @@ export default function ProfilePage() {
         <p className="text-muted-foreground text-sm mb-3">{currentUser.email}</p>
         <div className="flex items-center gap-2">
           {hasPremium && <PremiumBadge />}
-          <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${currentUser.accountStatus === "ACTIVE" ? "bg-emerald-900/40 text-emerald-400 border border-emerald-700/30" : "bg-red-900/40 text-red-400 border border-red-700/30"}`}>
-            {currentUser.accountStatus}
-          </span>
+          <StatusBadge variant={currentUser.accountStatus === "ACTIVE" ? "success" : "danger"}>{currentUser.accountStatus}</StatusBadge>
         </div>
       </div>
 

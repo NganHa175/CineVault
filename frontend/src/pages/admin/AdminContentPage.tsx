@@ -1,9 +1,12 @@
 import { useState, useMemo } from "react";
-import { Search, Edit, Eye, EyeOff, Lock, Unlock, Film, Tv } from "lucide-react";
+import { Edit, Eye, EyeOff, Lock, Unlock, Film, Tv } from "lucide-react";
 import { Link } from "react-router";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
 import type { PublicationStatus, AccessMode } from "@/types";
 import { toast } from "sonner";
+import { Select } from "@/components/ui/Select";
+import { SearchInput } from "@/components/ui/SearchInput";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 
 type ContentItem = { id: string; title: string; type: "MOVIE" | "SERIES"; genres: string[]; releaseYear: number; publicationStatus: PublicationStatus; accessMode: AccessMode; resolvedPrice: number; popularity: number; };
 
@@ -52,18 +55,13 @@ export default function AdminContentPage() {
 
       {/* Filters */}
       <div className="flex flex-wrap gap-3 mb-6">
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search title..." className="pl-9 pr-4 py-2 rounded-xl bg-card border border-border text-sm text-foreground focus:outline-none focus:border-primary/50 w-56" />
-        </div>
+        <SearchInput value={search} onChange={setSearch} placeholder="Search title..." className="w-56" />
         {[
           { label: "Type", value: typeFilter, set: setTypeFilter, options: ["ALL", "MOVIE", "SERIES"] },
           { label: "Status", value: pubFilter, set: setPubFilter, options: ["ALL", "PUBLISHED", "HIDDEN"] },
           { label: "Access", value: accessFilter, set: setAccessFilter, options: ["ALL", "FREE", "LOCKED"] },
         ].map(({ label, value, set, options }) => (
-          <select key={label} value={value} onChange={(e) => (set as (v: string) => void)(e.target.value)} className="px-3 py-2 rounded-xl bg-card border border-border text-sm text-foreground focus:outline-none focus:border-primary/50">
-            {options.map((o) => <option key={o} value={o}>{o === "ALL" ? `All ${label}s` : o}</option>)}
-          </select>
+          <Select key={label} value={value} onChange={(v) => (set as (v: string) => void)(v)} options={options.map((o) => ({ value: o, label: o === "ALL" ? `All ${label}s` : o }))} />
         ))}
         <span className="ml-auto text-sm text-muted-foreground self-center">{filtered.length} items</span>
       </div>
@@ -91,14 +89,10 @@ export default function AdminContentPage() {
                   <td className="px-4 py-3 text-muted-foreground text-xs">{item.genres.slice(0, 2).join(", ")}</td>
                   <td className="px-4 py-3 text-muted-foreground">{item.releaseYear}</td>
                   <td className="px-4 py-3">
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${item.publicationStatus === "PUBLISHED" ? "bg-emerald-900/40 text-emerald-400" : "bg-amber-900/30 text-amber-400"}`}>
-                      {item.publicationStatus}
-                    </span>
+                    <StatusBadge variant={item.publicationStatus === "PUBLISHED" ? "success" : "warning"}>{item.publicationStatus}</StatusBadge>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${item.accessMode === "FREE" ? "bg-blue-900/30 text-blue-400" : "bg-muted text-muted-foreground"}`}>
-                      {item.accessMode}
-                    </span>
+                    <StatusBadge variant={item.accessMode === "FREE" ? "info" : "muted"}>{item.accessMode}</StatusBadge>
                   </td>
                   <td className="px-4 py-3 text-foreground text-xs">
                     {item.accessMode === "LOCKED" && item.resolvedPrice > 0 ? `${item.resolvedPrice.toLocaleString("vi-VN")} VND` : "—"}

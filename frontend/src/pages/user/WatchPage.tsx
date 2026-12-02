@@ -4,6 +4,7 @@ import Button from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
 import type { Movie, Episode } from "@/types";
+import { formatVND } from "@/lib/format";
 
 function findEpisode(episodeId: string) {
   for (const series of MOCK_SERIES) {
@@ -87,7 +88,7 @@ export default function WatchPage() {
             <div>
               <h2 className="text-xl font-bold text-foreground mb-2">{title}</h2>
               <p className="text-muted-foreground text-sm mb-2">This content is locked.</p>
-              <p className="text-foreground font-semibold">{resolvedPrice.toLocaleString("vi-VN")} VND</p>
+              <p className="text-foreground font-semibold">{formatVND(resolvedPrice)}</p>
               <p className="text-muted-foreground text-xs">
                 Access for {durationHours >= 24 ? `${durationHours / 24} day${durationHours / 24 !== 1 ? "s" : ""}` : `${durationHours}h`}
               </p>
