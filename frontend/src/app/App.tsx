@@ -1,14 +1,14 @@
 import { RouterProvider } from "react-router";
 import { router } from "./routes";
-import { AuthProvider } from "@/hooks/useAuth";
+import { Providers } from "./providers";
 import { ErrorBoundary } from "@/components/layout/ErrorBoundary";
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
+      <Providers>
         <RouterProvider router={router} />
-      </AuthProvider>
+      </Providers>
     </ErrorBoundary>
   );
 }
