@@ -9,7 +9,7 @@ export function createApp() {
   const app = express();
 
   app.use(cors({ origin: env.CLIENT_URL, credentials: true }));
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "10mb" }));
 
   // Kiểm tra sức khỏe — dùng để biết server sống chưa
   app.get("/health", (_req, res) => {

@@ -1,23 +1,50 @@
-// Schema kiểm tra dữ liệu đăng ký / đăng nhập (zod)
+// Zod schemas for authentication & profile updates
 import { z } from "zod";
 
-// Dùng regex chủ động để không phụ thuộc phiên bản zod (v3 hay v4 đều chạy)
 const emailField = z
   .string()
   .trim()
   .toLowerCase()
-  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Email không hợp lệ");
+  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Invalid email address");
 
 export const registerSchema = z.object({
-  name: z.string().trim().min(2, "Tên tối thiểu 2 ký tự").max(60, "Tối đa 60 ký tự"),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Name must be at least 2 characters")
+    .max(60, "Name cannot exceed 60 characters"),
   email: emailField,
-  password: z.string().min(8, "Mật khẩu tối thiểu 8 ký tự").max(72, "Mật khẩu tối đa 72 ký tự"),
+  password: z
+    .string()
+    .min(6, "Password must be at least 6 characters")
+    .max(72, "Password cannot exceed 72 characters"),
 });
 
 export const loginSchema = z.object({
   email: emailField,
-  password: z.string().min(1, "Thiếu mật khẩu"),
+  password: z.string().min(1, "Password is required"),
+});
+
+export const googleAuthSchema = z
+  .object({
+    credential: z.string().trim().min(1).optional(),
+    accessToken: z.string().trim().min(1).optional(),
+  })
+  .refine((data) => Boolean(data.credential || data.accessToken), {
+    message: "Google credential or accessToken is required",
+  });
+
+export const updateProfileSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, "Name must be at least 2 characters")
+    .max(60, "Name cannot exceed 60 characters")
+    .optional(),
+  avatarUrl: z.string().trim().url("Invalid avatar URL").optional(),
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type GoogleAuthInput = z.infer<typeof googleAuthSchema>;
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;

@@ -1,9 +1,15 @@
-// AuthService — toàn bộ logic nghiệp vụ xác thực + shaping dữ liệu trả về FE
-// (Định dạng User trả về KHỚP với frontend/src/types/index.ts)
+// AuthService — authentication, Google OAuth verification, and UserDTO shaping
 import type { User as DbUser, UserRole } from "@prisma/client";
+import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { comparePassword, hashPassword } from "../utils/hash";
-import { conflict, forbidden, notFound, unauthorized } from "../utils/httpError";
+import {
+  badRequest,
+  conflict,
+  forbidden,
+  notFound,
+  unauthorized,
+} from "../utils/httpError";
 import { signAccessToken } from "../utils/jwt";
 
 export interface PremiumInfo {
@@ -24,9 +30,14 @@ export interface UserDTO {
   createdAt: string;
 }
 
-// Trạng thái Premium KHÔNG lưu trên User — suy ra từ PremiumSubscription
-// (có bản ghi chưa hết hạn → ACTIVE; có nhưng hết hạn → EXPIRED; chưa từng mua → NONE)
-async function buildPremiumInfo(userId: string): Promise<PremiumInfo> {
+interface VerifiedGoogleProfile {
+  googleId: string;
+  email: string;
+  name: string;
+  picture?: string | undefined;
+}
+
+export async function buildPremiumInfo(userId: string): Promise<PremiumInfo> {
   const latest = await prisma.premiumSubscription.findFirst({
     where: { userId },
     orderBy: { expirationDate: "desc" },
@@ -54,10 +65,90 @@ export function toUserDTO(u: DbUser, premium: PremiumInfo): UserDTO {
   };
 }
 
+async function verifyGoogleToken(input: {
+  credential?: string | undefined;
+  accessToken?: string | undefined;
+}): Promise<VerifiedGoogleProfile> {
+  if (input.credential) {
+    const res = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(input.credential)}`,
+    );
+    if (!res.ok) {
+      throw unauthorized("Invalid Google ID token");
+    }
+    const payload = (await res.json()) as {
+      sub?: string;
+      email?: string;
+      email_verified?: string | boolean;
+      name?: string;
+      picture?: string;
+      aud?: string;
+    };
+
+    if (
+      env.GOOGLE_CLIENT_ID &&
+      payload.aud &&
+      payload.aud !== env.GOOGLE_CLIENT_ID
+    ) {
+      throw unauthorized("Google token audience mismatch");
+    }
+
+    const emailVerified =
+      payload.email_verified === true || payload.email_verified === "true";
+    if (!payload.sub || !payload.email || !emailVerified) {
+      throw unauthorized("Google account email could not be verified");
+    }
+
+    const fallbackName = payload.email.split("@")[0] ?? "CineVault User";
+    return {
+      googleId: payload.sub,
+      email: payload.email.trim().toLowerCase(),
+      name: payload.name?.trim() || fallbackName,
+      picture: payload.picture,
+    };
+  }
+
+  if (input.accessToken) {
+    const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${input.accessToken}` },
+    });
+    if (!res.ok) {
+      throw unauthorized("Invalid Google access token");
+    }
+    const payload = (await res.json()) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+      picture?: string;
+    };
+
+    if (!payload.sub || !payload.email || !payload.email_verified) {
+      throw unauthorized("Google account email could not be verified");
+    }
+
+    const fallbackName = payload.email.split("@")[0] ?? "CineVault User";
+    return {
+      googleId: payload.sub,
+      email: payload.email.trim().toLowerCase(),
+      name: payload.name?.trim() || fallbackName,
+      picture: payload.picture,
+    };
+  }
+
+  throw badRequest("Missing Google credential or access token");
+}
+
 export const AuthService = {
-  async register(input: { name: string; email: string; password: string }): Promise<UserDTO> {
-    const existed = await prisma.user.findUnique({ where: { email: input.email } });
-    if (existed) throw conflict("Email này đã được đăng ký");
+  async register(input: {
+    name: string;
+    email: string;
+    password: string;
+  }): Promise<{ accessToken: string; user: UserDTO }> {
+    const existed = await prisma.user.findUnique({
+      where: { email: input.email },
+    });
+    if (existed) throw conflict("This email is already registered");
 
     const user = await prisma.user.create({
       data: {
@@ -66,17 +157,32 @@ export const AuthService = {
         passwordHash: await hashPassword(input.password),
       },
     });
-    return toUserDTO(user, { status: "NONE" });
+
+    return {
+      accessToken: signAccessToken({ sub: user.id, role: user.role }),
+      user: toUserDTO(user, { status: "NONE" }),
+    };
   },
 
-  async login(input: { email: string; password: string }): Promise<{ accessToken: string; user: UserDTO }> {
+  async login(input: {
+    email: string;
+    password: string;
+  }): Promise<{ accessToken: string; user: UserDTO }> {
     const user = await prisma.user.findUnique({ where: { email: input.email } });
-    if (!user) throw unauthorized("Email hoặc mật khẩu không đúng");
+    if (!user) throw unauthorized("Invalid email or password");
+
+    if (!user.passwordHash) {
+      throw badRequest(
+        "This account was registered with Google. Please continue with Google.",
+      );
+    }
 
     const ok = await comparePassword(input.password, user.passwordHash);
-    if (!ok) throw unauthorized("Email hoặc mật khẩu không đúng");
+    if (!ok) throw unauthorized("Invalid email or password");
 
-    if (user.accountStatus === "LOCKED") throw forbidden("Tài khoản đã bị khóa bởi quản trị viên");
+    if (user.accountStatus === "LOCKED") {
+      throw forbidden("Your account has been locked by an administrator");
+    }
 
     const premium = await buildPremiumInfo(user.id);
 
@@ -86,10 +192,80 @@ export const AuthService = {
     };
   },
 
+  async googleLogin(input: {
+    credential?: string | undefined;
+    accessToken?: string | undefined;
+  }): Promise<{ accessToken: string; user: UserDTO; isNewUser: boolean }> {
+    const profile = await verifyGoogleToken(input);
+
+    let user = await prisma.user.findFirst({
+      where: {
+        OR: [{ googleId: profile.googleId }, { email: profile.email }],
+      },
+    });
+
+    let isNewUser = false;
+
+    if (!user) {
+      isNewUser = true;
+      user = await prisma.user.create({
+        data: {
+          name: profile.name,
+          email: profile.email,
+          googleId: profile.googleId,
+          avatarUrl: profile.picture ?? null,
+          passwordHash: null,
+        },
+      });
+    } else {
+      if (user.accountStatus === "LOCKED") {
+        throw forbidden("Your account has been locked by an administrator");
+      }
+      if (!user.googleId || (!user.avatarUrl && profile.picture)) {
+        user = await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            googleId: user.googleId ?? profile.googleId,
+            avatarUrl: user.avatarUrl ?? profile.picture ?? null,
+          },
+        });
+      }
+    }
+
+    const premium = await buildPremiumInfo(user.id);
+    return {
+      accessToken: signAccessToken({ sub: user.id, role: user.role }),
+      user: toUserDTO(user, premium),
+      isNewUser,
+    };
+  },
+
   async me(userId: string): Promise<UserDTO> {
     const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw notFound("Không tìm thấy người dùng");
+    if (!user) throw notFound("User not found");
+    if (user.accountStatus === "LOCKED") {
+      throw forbidden("Your account has been locked by an administrator");
+    }
     const premium = await buildPremiumInfo(user.id);
     return toUserDTO(user, premium);
+  },
+
+  async updateProfile(
+    userId: string,
+    input: { name?: string | undefined; avatarUrl?: string | undefined },
+  ): Promise<UserDTO> {
+    const existing = await prisma.user.findUnique({ where: { id: userId } });
+    if (!existing) throw notFound("User not found");
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
+      },
+    });
+
+    const premium = await buildPremiumInfo(updated.id);
+    return toUserDTO(updated, premium);
   },
 };

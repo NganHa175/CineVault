@@ -83,33 +83,50 @@ async function seedPricing() {
 
   await prisma.premiumPlan.createMany({
     data: [
-      { id: "pl1", name: "Premium 1 Month", price: 59000, durationDays: 30, isActive: true },
-      { id: "pl2", name: "Premium 2 Months", price: 99000, durationDays: 60, isActive: true },
+      { id: "pl1", name: "CineVault Premium", price: 99000, durationDays: 30, isActive: true },
     ],
   });
 }
 
 // ─────────────────────────────────────────────────────────────
-// 3. Users (same ids/emails/balances as frontend/src/mocks/users.ts)
+// 3. Users (demo accounts for Admin, Premium, Standard, and Locked states)
 // ─────────────────────────────────────────────────────────────
 
 async function seedUsers() {
   const passwordHash = await hashPassword(DEMO_PASSWORD);
+  const now = Date.now();
+  const DAY_MS = 24 * 3600 * 1000;
 
   const users: Prisma.UserCreateManyInput[] = [
-    { id: "u1", name: "Minh Tran", email: "minh@example.com", passwordHash, role: "USER", accountStatus: "ACTIVE", walletBalance: 52000, createdAt: d("2025-01-15T10:00:00Z") },
-    { id: "u2", name: "Linh Nguyen", email: "linh@example.com", passwordHash, role: "USER", accountStatus: "ACTIVE", walletBalance: 120000, createdAt: d("2025-03-20T10:00:00Z") },
-    { id: "u3", name: "Admin CineVault", email: "admin@cinevault.vn", passwordHash, role: "ADMIN", accountStatus: "ACTIVE", walletBalance: 0, createdAt: d("2024-12-01T10:00:00Z") },
-    { id: "u4", name: "Hung Le", email: "hung@example.com", passwordHash, role: "USER", accountStatus: "LOCKED", walletBalance: 5000, createdAt: d("2025-06-10T10:00:00Z") },
+    { id: "u1", name: "Minh Tran", email: "user@gmail.com", passwordHash, role: "USER", accountStatus: "ACTIVE", walletBalance: 52000, createdAt: d("2025-01-15T10:00:00Z") },
+    { id: "u2", name: "Linh Nguyen", email: "premium@gmail.com", passwordHash, role: "USER", accountStatus: "ACTIVE", walletBalance: 120000, createdAt: d("2025-03-20T10:00:00Z") },
+    { id: "u3", name: "Admin CineVault", email: "admin@cinevault.vn", passwordHash, role: "ADMIN", accountStatus: "ACTIVE", walletBalance: 500000, createdAt: d("2024-12-01T10:00:00Z") },
+    { id: "u4", name: "Hung Le", email: "locked@gmail.com", passwordHash, role: "USER", accountStatus: "LOCKED", walletBalance: 5000, createdAt: d("2025-06-10T10:00:00Z") },
   ];
 
   await prisma.user.createMany({ data: users });
 
-  // Premium: u2 active, u4 expired (dates from the mock)
+  // Premium: u2 active (30 days remaining), u4 expired
   await prisma.premiumSubscription.createMany({
     data: [
-      { id: "ps1", userId: "u2", planId: "pl2", startDate: d("2026-08-01T00:00:00Z"), expirationDate: d("2026-10-01T00:00:00Z"), pricePaid: 99000, createdAt: d("2026-08-31T10:00:00Z") },
-      { id: "ps2", userId: "u4", planId: "pl2", startDate: d("2026-06-01T00:00:00Z"), expirationDate: d("2026-08-01T00:00:00Z"), pricePaid: 99000, createdAt: d("2026-06-01T00:00:00Z") },
+      {
+        id: "ps1",
+        userId: "u2",
+        planId: "pl1",
+        startDate: new Date(now - 2 * DAY_MS),
+        expirationDate: new Date(now + 28 * DAY_MS),
+        pricePaid: 99000,
+        createdAt: new Date(now - 2 * DAY_MS),
+      },
+      {
+        id: "ps2",
+        userId: "u4",
+        planId: "pl1",
+        startDate: d("2026-06-01T00:00:00Z"),
+        expirationDate: d("2026-07-01T00:00:00Z"),
+        pricePaid: 99000,
+        createdAt: d("2026-06-01T00:00:00Z"),
+      },
     ],
   });
 }
@@ -239,10 +256,29 @@ async function seedActivity(movieIds: Set<string>, episodeIds: Set<string>, seri
     ],
   });
 
+  const now = Date.now();
+  const HOUR_MS = 3600 * 1000;
+
   await prisma.contentAccess.createMany({
     data: [
-      { id: "ca1", userId: "u1", movieId: "m3", purchasedAt: d("2026-09-11T09:15:00Z"), expiresAt: d("2026-09-13T09:15:00Z"), pricePaid: 3000, durationHours: 48 },
-      { id: "ca2", userId: "u1", episodeId: "ep4", purchasedAt: d("2026-09-11T20:00:00Z"), expiresAt: d("2026-09-12T20:00:00Z"), pricePaid: 3000, durationHours: 24 },
+      {
+        id: "ca1",
+        userId: "u1",
+        movieId: "m3",
+        purchasedAt: new Date(now - 6 * HOUR_MS),
+        expiresAt: new Date(now + 42 * HOUR_MS),
+        pricePaid: 3000,
+        durationHours: 48,
+      },
+      {
+        id: "ca2",
+        userId: "u1",
+        episodeId: "ep4",
+        purchasedAt: new Date(now - 4 * HOUR_MS),
+        expiresAt: new Date(now + 20 * HOUR_MS),
+        pricePaid: 3000,
+        durationHours: 24,
+      },
     ],
   });
 
