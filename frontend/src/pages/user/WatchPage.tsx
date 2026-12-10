@@ -1,122 +1,1046 @@
-import { useParams, useNavigate, Link } from "react-router";
-import { ChevronLeft, Lock, Play, Crown, Plus } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import {
+  ArrowLeft,
+  BadgeCheck,
+  Captions,
+  Check,
+  ChevronRight,
+  Clock3,
+  Crown,
+  Expand,
+  Heart,
+  Languages,
+  ListVideo,
+  Lock,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Settings,
+  Share2,
+  SkipForward,
+  Star,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { toast } from "sonner";
 import Button from "@/components/ui/Button";
+import UnlockModal from "@/features/movies/UnlockModal";
 import { useAuth } from "@/hooks/useAuth";
-import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
-import type { Movie, Episode } from "@/types";
 import { formatVND } from "@/lib/format";
+import { MOCK_FAVORITES, MOCK_WATCH_HISTORY } from "@/mocks/collections";
+import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
+import type { Episode, Movie, Season, Series } from "@/types";
 
-function findEpisode(episodeId: string) {
-  for (const series of MOCK_SERIES) {
-    for (const season of series.seasons) {
-      const ep = season.episodes.find((e) => e.id === episodeId);
-      if (ep) return { ep, series };
+interface ResolvedContent {
+  item: Movie | Episode;
+  contentType: "MOVIE" | "EPISODE";
+  title: string;
+  eyebrow: string;
+  overview: string;
+  image: string;
+  durationMinutes: number;
+  accessMode: "FREE" | "LOCKED";
+  resolvedPrice: number;
+  unlockDurationHours: number;
+  backHref: string;
+  favoriteTargetId: string;
+  voteAverage: number;
+  director: string;
+  movie?: Movie;
+  series?: Series;
+  season?: Season;
+  nextEpisode?: Episode;
+}
+
+type SubtitleOption = "OFF" | "EN" | "VI";
+type QualityOption = "4K UHD" | "1080p HD" | "720p";
+
+const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+const QUALITY_OPTIONS: QualityOption[] = ["4K UHD", "1080p HD", "720p"];
+const SUBTITLE_OPTIONS: { value: SubtitleOption; label: string }[] = [
+  { value: "OFF", label: "Off" },
+  { value: "EN", label: "English" },
+  { value: "VI", label: "Tiếng Việt" },
+];
+
+function findContent(
+  movieId?: string,
+  episodeId?: string,
+): ResolvedContent | null {
+  if (movieId) {
+    const movie = MOCK_MOVIES.find((candidate) => candidate.id === movieId);
+    if (!movie) return null;
+
+    return {
+      item: movie,
+      contentType: "MOVIE",
+      title: movie.title,
+      eyebrow: `${movie.releaseYear} · ${movie.genres.join(" · ")}`,
+      overview: movie.overview,
+      image: movie.backdropUrl ?? movie.posterUrl,
+      durationMinutes: movie.runtimeMinutes,
+      accessMode: movie.accessMode,
+      resolvedPrice: movie.resolvedPrice,
+      unlockDurationHours: movie.unlockDurationHours,
+      backHref: `/movie/${movie.id}`,
+      favoriteTargetId: movie.id,
+      voteAverage: movie.voteAverage,
+      director: movie.director,
+      movie,
+    };
+  }
+
+  if (episodeId) {
+    for (const series of MOCK_SERIES) {
+      const publishedEpisodes = series.seasons.flatMap((s) =>
+        s.episodes.filter((ep) => ep.publicationStatus === "PUBLISHED"),
+      );
+
+      for (const season of series.seasons) {
+        const episode = season.episodes.find(
+          (candidate) => candidate.id === episodeId,
+        );
+        if (!episode) continue;
+
+        const currentIndex = publishedEpisodes.findIndex(
+          (ep) => ep.id === episode.id,
+        );
+        const nextEpisode =
+          currentIndex >= 0 ? publishedEpisodes[currentIndex + 1] : undefined;
+
+        return {
+          item: episode,
+          contentType: "EPISODE",
+          title: episode.title,
+          eyebrow: `${series.title} · S${season.seasonNumber} E${episode.episodeNumber}`,
+          overview: episode.overview,
+          image: episode.thumbnailUrl ?? series.backdropUrl ?? series.posterUrl,
+          durationMinutes: episode.durationMinutes,
+          accessMode: episode.accessMode,
+          resolvedPrice: episode.resolvedPrice,
+          unlockDurationHours: episode.unlockDurationHours,
+          backHref: `/series/${series.id}`,
+          favoriteTargetId: series.id,
+          voteAverage: series.voteAverage,
+          director: series.director,
+          series,
+          season,
+          nextEpisode,
+        };
+      }
     }
   }
+
   return null;
+}
+
+function formatTime(seconds: number) {
+  const safeSeconds = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const remainingSeconds = safeSeconds % 60;
+
+  return hours > 0
+    ? `${hours}:${minutes.toString().padStart(2, "0")}:${remainingSeconds.toString().padStart(2, "0")}`
+    : `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
+}
+
+function formatDurationHours(hours: number) {
+  if (hours >= 24) {
+    const days = Math.round(hours / 24);
+    return `${days} day${days !== 1 ? "s" : ""}`;
+  }
+  return `${hours} hour${hours !== 1 ? "s" : ""}`;
+}
+
+function PlayerIconButton({
+  label,
+  active,
+  onClick,
+  children,
+}: {
+  label: string;
+  active?: boolean;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors md:h-10 md:w-10 ${
+        active
+          ? "bg-primary/25 text-primary"
+          : "text-white/90 hover:bg-white/15 hover:text-white"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function WatchPageContent({ content }: { content: ResolvedContent }) {
+  const { canWatch, currentUser, getAccess, hasPremium, isAuthenticated } =
+    useAuth();
+  const navigate = useNavigate();
+  const playerRef = useRef<HTMLDivElement>(null);
+
+  const totalSeconds = content.durationMinutes * 60;
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(75);
+  const [progress, setProgress] = useState(() => {
+    if (!currentUser) return 0;
+    const saved = MOCK_WATCH_HISTORY.find(
+      (h) => h.userId === currentUser.id && h.contentId === content.item.id,
+    );
+    if (!saved || saved.progressSeconds >= totalSeconds) return 0;
+    return saved.progressSeconds;
+  });
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [favorited, setFavorited] = useState(() => {
+    if (!currentUser) return false;
+    return MOCK_FAVORITES.some(
+      (f) =>
+        f.userId === currentUser.id && f.contentId === content.favoriteTargetId,
+    );
+  });
+  const [autoplay, setAutoplay] = useState(true);
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [subtitle, setSubtitle] = useState<SubtitleOption>("VI");
+  const [quality, setQuality] = useState<QualityOption>("4K UHD");
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [activeMenu, setActiveMenu] = useState<"subtitles" | "settings" | null>(
+    null,
+  );
+
+  const access = getAccess(content.item.id);
+  const watchable = canWatch({
+    accessMode: content.accessMode,
+    publicationStatus: content.item.publicationStatus,
+    contentId: content.item.id,
+  });
+
+  const seekBy = useCallback(
+    (amount: number) => {
+      setProgress((current) =>
+        Math.min(totalSeconds, Math.max(0, current + amount)),
+      );
+    },
+    [totalSeconds],
+  );
+
+  const toggleFullscreen = useCallback(async () => {
+    if (!playerRef.current) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await playerRef.current.requestFullscreen();
+      }
+    } catch {
+      toast.error("Fullscreen mode is unavailable");
+    }
+  }, []);
+
+  // Simulated playback timer respecting playback speed & autoplay next episode
+  useEffect(() => {
+    if (!isPlaying || !watchable || totalSeconds === 0) return;
+
+    const intervalMs = Math.max(200, Math.round(1000 / playbackSpeed));
+    const timer = window.setInterval(() => {
+      setProgress((current) => {
+        if (current + 1 >= totalSeconds) {
+          setIsPlaying(false);
+          if (autoplay && content.nextEpisode) {
+            toast.info(`Up next: ${content.nextEpisode.title}`);
+            navigate(`/watch/episode/${content.nextEpisode.id}`);
+          }
+          return totalSeconds;
+        }
+        return current + 1;
+      });
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [
+    autoplay,
+    content.nextEpisode,
+    isPlaying,
+    navigate,
+    playbackSpeed,
+    totalSeconds,
+    watchable,
+  ]);
+
+  useEffect(() => {
+    function syncFullscreen() {
+      setIsFullscreen(document.fullscreenElement === playerRef.current);
+    }
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () =>
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
+
+  // Keyboard shortcuts for player ergonomics
+  useEffect(() => {
+    if (!watchable) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      switch (event.key.toLowerCase()) {
+        case " ":
+        case "k":
+          event.preventDefault();
+          setIsPlaying((playing) => !playing);
+          break;
+        case "arrowleft":
+        case "j":
+          event.preventDefault();
+          seekBy(-10);
+          break;
+        case "arrowright":
+        case "l":
+          event.preventDefault();
+          seekBy(10);
+          break;
+        case "m":
+          event.preventDefault();
+          setIsMuted((muted) => !muted);
+          break;
+        case "f":
+          event.preventDefault();
+          void toggleFullscreen();
+          break;
+        case "escape":
+          setActiveMenu(null);
+          break;
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [seekBy, toggleFullscreen, watchable]);
+
+  const queue = useMemo(() => {
+    if (content.contentType === "EPISODE" && content.season) {
+      return content.season.episodes.filter(
+        (ep) => ep.publicationStatus === "PUBLISHED",
+      );
+    }
+    if (!content.movie) return [];
+    return MOCK_MOVIES.filter(
+      (movie) =>
+        movie.id !== content.movie?.id &&
+        movie.publicationStatus === "PUBLISHED" &&
+        movie.genres.some((genre) => content.movie?.genres.includes(genre)),
+    ).slice(0, 6);
+  }, [content]);
+
+  const durationLabel = formatDurationHours(content.unlockDurationHours);
+  const progressPercent =
+    totalSeconds > 0 ? Math.min(100, (progress / totalSeconds) * 100) : 0;
+
+  async function handleShare() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast.success("Watch link copied");
+    } catch {
+      toast.error("Could not copy the link");
+    }
+  }
+
+  function handleUnlock() {
+    if (!isAuthenticated) {
+      toast.info("Sign in to unlock this title");
+      navigate("/login");
+      return;
+    }
+    setUnlockOpen(true);
+  }
+
+  const activeEpisode =
+    content.contentType === "EPISODE" ? (content.item as Episode) : undefined;
+  const activeSubtitleLabel =
+    SUBTITLE_OPTIONS.find((option) => option.value === subtitle)?.label ??
+    "Off";
+
+  return (
+    <>
+      <div className="bg-[#0a0a0a] text-white">
+        <div className="mx-auto max-w-[1500px] px-3 py-4 sm:px-5 md:py-6 lg:px-8">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => navigate(content.backHref)}
+              className="inline-flex items-center gap-2 rounded-full px-3 py-2 text-sm font-medium text-white/60 transition-colors hover:bg-white/5 hover:text-white"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to details
+            </button>
+
+            {content.nextEpisode && (
+              <Link
+                to={`/watch/episode/${content.nextEpisode.id}`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                Next: E{content.nextEpisode.episodeNumber} ·{" "}
+                <span className="max-w-[160px] truncate">
+                  {content.nextEpisode.title}
+                </span>
+                <SkipForward className="h-3.5 w-3.5" />
+              </Link>
+            )}
+          </div>
+
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
+            <div
+              ref={playerRef}
+              onClick={() => activeMenu && setActiveMenu(null)}
+              className="group/player relative aspect-video overflow-hidden rounded-2xl border border-white/10 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.45)]"
+            >
+              <img
+                src={content.image}
+                alt=""
+                className={`absolute inset-0 h-full w-full object-cover transition duration-700 ${
+                  watchable ? "opacity-80" : "scale-105 opacity-35 blur-sm"
+                }`}
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/10 to-black/55" />
+
+              {watchable ? (
+                <>
+                  {/* Top overlay */}
+                  <div className="absolute inset-x-0 top-0 flex items-center justify-between p-4 opacity-100 transition-opacity md:p-6">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold uppercase tracking-[0.18em] text-white/55">
+                        {isPlaying ? "Now playing" : "Paused"}
+                      </p>
+                      <p className="mt-1 truncate text-sm font-semibold text-white md:text-base">
+                        {content.title}
+                      </p>
+                    </div>
+                    <div className="ml-4 flex flex-shrink-0 items-center gap-2">
+                      {playbackSpeed !== 1 && (
+                        <span className="rounded-md border border-white/15 bg-black/40 px-2 py-1 text-[10px] font-bold tracking-wider text-white/80 backdrop-blur">
+                          {playbackSpeed}x
+                        </span>
+                      )}
+                      <span className="rounded-md border border-white/15 bg-black/30 px-2 py-1 text-[10px] font-bold tracking-wider text-white/75 backdrop-blur">
+                        {quality}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Center play/pause */}
+                  <button
+                    type="button"
+                    aria-label={isPlaying ? "Pause" : "Play"}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setIsPlaying((playing) => !playing);
+                    }}
+                    className={`absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white shadow-2xl backdrop-blur-md transition-all hover:scale-105 hover:bg-primary ${
+                      isPlaying
+                        ? "h-14 w-14 opacity-0 group-hover/player:opacity-100"
+                        : "h-16 w-16 opacity-100 md:h-20 md:w-20"
+                    }`}
+                  >
+                    {isPlaying ? (
+                      <Pause className="h-6 w-6 fill-current md:h-7 md:w-7" />
+                    ) : (
+                      <Play className="ml-1 h-7 w-7 fill-current md:h-9 md:w-9" />
+                    )}
+                  </button>
+
+                  {/* Subtitle preview while playing */}
+                  {isPlaying && subtitle !== "OFF" && (
+                    <div className="pointer-events-none absolute inset-x-6 bottom-20 flex justify-center md:bottom-24">
+                      <span className="rounded-md bg-black/70 px-3 py-1 text-center text-xs font-medium text-white/95 backdrop-blur-sm md:text-sm">
+                        {subtitle === "VI"
+                          ? `[Phụ đề Tiếng Việt] Đang phát "${content.title}"...`
+                          : `[English CC] Now streaming "${content.title}"...`}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Bottom controls */}
+                  <div
+                    className="absolute inset-x-0 bottom-0 p-3 md:p-5"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <div className="mb-2 flex items-center gap-3">
+                      <span className="hidden min-w-10 text-xs tabular-nums text-white/70 sm:block">
+                        {formatTime(progress)}
+                      </span>
+                      <div className="relative flex flex-1 items-center">
+                        <div className="pointer-events-none absolute inset-x-0 h-1 overflow-hidden rounded-full bg-white/20">
+                          <div
+                            className="h-full bg-primary transition-[width] duration-150"
+                            style={{ width: `${progressPercent}%` }}
+                          />
+                        </div>
+                        <input
+                          aria-label="Playback progress"
+                          type="range"
+                          min={0}
+                          max={totalSeconds}
+                          value={progress}
+                          onChange={(event) =>
+                            setProgress(Number(event.target.value))
+                          }
+                          className="relative z-10 h-2 w-full cursor-pointer appearance-none bg-transparent accent-primary"
+                        />
+                      </div>
+                      <span className="hidden min-w-10 text-right text-xs tabular-nums text-white/70 sm:block">
+                        {formatTime(totalSeconds)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-0.5 md:gap-1">
+                        <PlayerIconButton
+                          label={isPlaying ? "Pause (Space)" : "Play (Space)"}
+                          onClick={() => setIsPlaying((playing) => !playing)}
+                        >
+                          {isPlaying ? (
+                            <Pause className="h-5 w-5 fill-current" />
+                          ) : (
+                            <Play className="h-5 w-5 fill-current" />
+                          )}
+                        </PlayerIconButton>
+                        <PlayerIconButton
+                          label="Back 10 seconds (J)"
+                          onClick={() => seekBy(-10)}
+                        >
+                          <RotateCcw className="h-5 w-5" />
+                        </PlayerIconButton>
+                        <PlayerIconButton
+                          label="Forward 10 seconds (L)"
+                          onClick={() => seekBy(10)}
+                        >
+                          <RotateCw className="h-5 w-5" />
+                        </PlayerIconButton>
+                        {content.nextEpisode && (
+                          <PlayerIconButton
+                            label={`Next episode: ${content.nextEpisode.title}`}
+                            onClick={() =>
+                              navigate(
+                                `/watch/episode/${content.nextEpisode!.id}`,
+                              )
+                            }
+                          >
+                            <SkipForward className="h-5 w-5" />
+                          </PlayerIconButton>
+                        )}
+                        <div className="group/volume hidden items-center sm:flex">
+                          <PlayerIconButton
+                            label={isMuted ? "Unmute (M)" : "Mute (M)"}
+                            onClick={() => setIsMuted((muted) => !muted)}
+                          >
+                            {isMuted || volume === 0 ? (
+                              <VolumeX className="h-5 w-5" />
+                            ) : (
+                              <Volume2 className="h-5 w-5" />
+                            )}
+                          </PlayerIconButton>
+                          <input
+                            aria-label="Volume"
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={isMuted ? 0 : volume}
+                            onChange={(event) => {
+                              setVolume(Number(event.target.value));
+                              setIsMuted(false);
+                            }}
+                            className="h-1 w-0 cursor-pointer accent-white opacity-0 transition-all group-hover/volume:w-20 group-hover/volume:opacity-100"
+                          />
+                        </div>
+                        <span className="ml-1 text-xs tabular-nums text-white/70 sm:hidden">
+                          {formatTime(progress)}
+                        </span>
+                      </div>
+
+                      <div className="relative flex items-center gap-0.5 md:gap-1">
+                        {/* Subtitles popover */}
+                        {activeMenu === "subtitles" && (
+                          <div className="absolute bottom-12 right-12 z-20 w-44 rounded-xl border border-white/15 bg-black/90 p-2 shadow-2xl backdrop-blur-md">
+                            <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-white/45">
+                              Subtitles
+                            </p>
+                            {SUBTITLE_OPTIONS.map((option) => (
+                              <button
+                                key={option.value}
+                                type="button"
+                                onClick={() => {
+                                  setSubtitle(option.value);
+                                  setActiveMenu(null);
+                                }}
+                                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-white/85 transition-colors hover:bg-white/10"
+                              >
+                                {option.label}
+                                {subtitle === option.value && (
+                                  <Check className="h-3.5 w-3.5 text-primary" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Settings popover */}
+                        {activeMenu === "settings" && (
+                          <div className="absolute bottom-12 right-4 z-20 w-56 rounded-xl border border-white/15 bg-black/90 p-3 shadow-2xl backdrop-blur-md">
+                            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/45">
+                              Quality
+                            </p>
+                            <div className="mb-3 flex flex-wrap gap-1.5">
+                              {QUALITY_OPTIONS.map((option) => (
+                                <button
+                                  key={option}
+                                  type="button"
+                                  onClick={() => setQuality(option)}
+                                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                                    quality === option
+                                      ? "bg-primary text-white"
+                                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                                  }`}
+                                >
+                                  {option}
+                                </button>
+                              ))}
+                            </div>
+
+                            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/45">
+                              Playback speed
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {PLAYBACK_SPEEDS.map((speed) => (
+                                <button
+                                  key={speed}
+                                  type="button"
+                                  onClick={() => setPlaybackSpeed(speed)}
+                                  className={`rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                                    playbackSpeed === speed
+                                      ? "bg-primary text-white"
+                                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                                  }`}
+                                >
+                                  {speed}x
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <PlayerIconButton
+                          label="Subtitles"
+                          active={subtitle !== "OFF"}
+                          onClick={() =>
+                            setActiveMenu((menu) =>
+                              menu === "subtitles" ? null : "subtitles",
+                            )
+                          }
+                        >
+                          <Captions className="h-5 w-5" />
+                        </PlayerIconButton>
+                        <PlayerIconButton
+                          label="Player settings"
+                          active={activeMenu === "settings"}
+                          onClick={() =>
+                            setActiveMenu((menu) =>
+                              menu === "settings" ? null : "settings",
+                            )
+                          }
+                        >
+                          <Settings className="h-5 w-5" />
+                        </PlayerIconButton>
+                        <PlayerIconButton
+                          label={
+                            isFullscreen
+                              ? "Exit fullscreen (F)"
+                              : "Fullscreen (F)"
+                          }
+                          onClick={toggleFullscreen}
+                        >
+                          {isFullscreen ? (
+                            <Minimize className="h-5 w-5" />
+                          ) : (
+                            <Maximize className="h-5 w-5" />
+                          )}
+                        </PlayerIconButton>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="absolute inset-0 flex items-center justify-center p-6">
+                  <div className="max-w-md text-center">
+                    <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full border border-white/15 bg-black/40 backdrop-blur-md">
+                      <Lock className="h-7 w-7 text-primary" />
+                    </div>
+                    <p className="mb-2 text-xs font-bold uppercase tracking-[0.18em] text-primary">
+                      Premium title
+                    </p>
+                    <h1 className="mb-2 text-2xl font-bold md:text-3xl">
+                      {content.title}
+                    </h1>
+                    <p className="mx-auto mb-6 max-w-sm text-sm leading-relaxed text-white/60">
+                      Unlock this title for {formatVND(content.resolvedPrice)}{" "}
+                      and enjoy uninterrupted access for {durationLabel}.
+                    </p>
+                    <div className="flex flex-col justify-center gap-3 sm:flex-row">
+                      <Button onClick={handleUnlock} size="lg">
+                        <Lock className="h-4 w-4" />
+                        Unlock now
+                      </Button>
+                      <Button
+                        onClick={() => navigate("/subscription")}
+                        variant="secondary"
+                        size="lg"
+                      >
+                        <Crown className="h-4 w-4 text-amber-400" />
+                        Get Premium
+                      </Button>
+                    </div>
+                    {isAuthenticated && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/wallet")}
+                        className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-white/60 transition-colors hover:text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add wallet funds
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Up next / episode queue sidebar */}
+            <aside className="flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-white/[0.035]">
+              <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+                <div>
+                  <p className="text-sm font-bold">
+                    {content.contentType === "EPISODE"
+                      ? content.season?.title
+                      : "More like this"}
+                  </p>
+                  <p className="mt-0.5 text-xs text-white/40">
+                    {content.contentType === "EPISODE"
+                      ? `${queue.length} episode${queue.length !== 1 ? "s" : ""}`
+                      : "Curated for you"}
+                  </p>
+                </div>
+                <ListVideo className="h-5 w-5 text-white/40" />
+              </div>
+
+              <div className="max-h-[420px] flex-1 space-y-1 overflow-y-auto p-2 xl:max-h-[calc(56.25vw-122px)]">
+                {queue.map((item, index) => {
+                  const isEpisode = "episodeNumber" in item;
+                  const active = isEpisode && item.id === activeEpisode?.id;
+                  const href = isEpisode
+                    ? `/watch/episode/${item.id}`
+                    : `/movie/${item.id}`;
+                  const thumbnail = isEpisode
+                    ? (item.thumbnailUrl ?? content.image)
+                    : (item.backdropUrl ?? item.posterUrl);
+                  const itemDuration = isEpisode
+                    ? item.durationMinutes
+                    : item.runtimeMinutes;
+                  const itemLocked =
+                    item.accessMode === "LOCKED" &&
+                    !canWatch({
+                      accessMode: item.accessMode,
+                      publicationStatus: item.publicationStatus,
+                      contentId: item.id,
+                    });
+
+                  return (
+                    <Link
+                      key={item.id}
+                      to={href}
+                      className={`group flex gap-3 rounded-xl p-2.5 transition-colors ${
+                        active ? "bg-white/10" : "hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      <div className="relative w-28 flex-shrink-0 overflow-hidden rounded-lg bg-white/5">
+                        <img
+                          src={thumbnail}
+                          alt=""
+                          className="aspect-video h-full w-full object-cover opacity-80 transition group-hover:opacity-100"
+                        />
+                        {itemLocked && (
+                          <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-amber-400">
+                            <Lock className="h-3 w-3" />
+                          </span>
+                        )}
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/15">
+                          {active ? (
+                            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary">
+                              {isPlaying ? (
+                                <Pause className="h-3 w-3 fill-current" />
+                              ) : (
+                                <Play className="ml-0.5 h-3 w-3 fill-current" />
+                              )}
+                            </span>
+                          ) : (
+                            <Play className="h-5 w-5 fill-white opacity-0 transition-opacity group-hover:opacity-100" />
+                          )}
+                        </div>
+                      </div>
+                      <div className="min-w-0 flex-1 self-center">
+                        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-white/35">
+                          {isEpisode
+                            ? `Episode ${item.episodeNumber}`
+                            : `${index + 1} · Movie`}
+                        </p>
+                        <p
+                          className={`line-clamp-2 text-sm font-semibold leading-snug ${
+                            active ? "text-primary" : "text-white/85"
+                          }`}
+                        >
+                          {item.title}
+                        </p>
+                        <p className="mt-1 text-[11px] text-white/35">
+                          {itemDuration} min
+                          {itemLocked ? ` · ${formatVND(item.resolvedPrice)}` : ""}
+                        </p>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between border-t border-white/10 px-5 py-3.5">
+                <span className="text-xs font-medium text-white/55">
+                  Autoplay next
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoplay}
+                  onClick={() => setAutoplay((enabled) => !enabled)}
+                  className={`relative h-6 w-11 rounded-full transition-colors ${
+                    autoplay ? "bg-primary" : "bg-white/15"
+                  }`}
+                >
+                  <span
+                    className={`absolute left-1 top-1 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      autoplay ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+
+      {/* Content details & playback info */}
+      <div className="mx-auto max-w-[1500px] px-4 py-8 md:px-8 md:py-10">
+        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <section>
+            <div className="mb-4 flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
+              <span className="rounded-full border border-border bg-card px-3 py-1.5">
+                {content.eyebrow}
+              </span>
+              <span className="rounded-full border border-border bg-card px-3 py-1.5">
+                {quality}
+              </span>
+              <span className="rounded-full border border-border bg-card px-3 py-1.5">
+                16+
+              </span>
+              {hasPremium && content.accessMode === "LOCKED" && (
+                <span className="flex items-center gap-1 rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-amber-400">
+                  <Crown className="h-3 w-3" /> Premium access
+                </span>
+              )}
+              {access && (
+                <span className="flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-emerald-400">
+                  <Check className="h-3 w-3" /> Unlocked until{" "}
+                  {new Date(access.expiresAt).toLocaleDateString()}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-start">
+              <div>
+                <p className="mb-1 text-sm font-semibold text-primary">
+                  {content.contentType === "EPISODE"
+                    ? content.eyebrow
+                    : "Featured movie"}
+                </p>
+                <h1 className="text-2xl font-black tracking-tight text-foreground md:text-4xl">
+                  {content.title}
+                </h1>
+              </div>
+              <div className="flex flex-shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextSaved = !favorited;
+                    setFavorited(nextSaved);
+                    toast.success(
+                      nextSaved
+                        ? "Added to favorites"
+                        : "Removed from favorites",
+                    );
+                  }}
+                  className={`flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors ${
+                    favorited
+                      ? "border-primary/30 bg-primary/10 text-primary"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${favorited ? "fill-current" : ""}`}
+                  />
+                  <span className="hidden sm:inline">
+                    {favorited ? "Saved" : "My list"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:text-foreground"
+                  aria-label="Share"
+                >
+                  <Share2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <p className="mt-5 max-w-4xl text-sm leading-7 text-muted-foreground md:text-base">
+              {content.overview}
+            </p>
+
+            <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-border pt-6 text-sm text-muted-foreground">
+              <span className="flex items-center gap-2">
+                <Clock3 className="h-4 w-4" />
+                {content.durationMinutes} min
+              </span>
+              <span className="flex items-center gap-2">
+                <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                <strong className="text-foreground">
+                  {content.voteAverage.toFixed(1)}
+                </strong>{" "}
+                / 10
+              </span>
+              <span className="flex items-center gap-2">
+                <BadgeCheck className="h-4 w-4" />
+                Directed by{" "}
+                <strong className="text-foreground">{content.director}</strong>
+              </span>
+            </div>
+          </section>
+
+          <aside className="rounded-2xl border border-border bg-card p-5">
+            <p className="mb-4 text-sm font-bold text-foreground">
+              Playback details
+            </p>
+            <dl className="space-y-4 text-sm">
+              <div className="flex items-center justify-between gap-4">
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <Expand className="h-4 w-4" /> Quality
+                </dt>
+                <dd className="font-semibold text-foreground">{quality}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <Languages className="h-4 w-4" /> Audio
+                </dt>
+                <dd className="font-semibold text-foreground">English</dd>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <Captions className="h-4 w-4" /> Subtitles
+                </dt>
+                <dd className="font-semibold text-foreground">
+                  {activeSubtitleLabel}
+                </dd>
+              </div>
+            </dl>
+
+            {currentUser && (
+              <Link
+                to="/history"
+                className="mt-5 flex items-center justify-between border-t border-border pt-4 text-sm font-semibold text-foreground transition-colors hover:text-primary"
+              >
+                View watch history
+                <ChevronRight className="h-4 w-4" />
+              </Link>
+            )}
+          </aside>
+        </div>
+      </div>
+
+      {unlockOpen && (
+        <UnlockModal
+          open
+          onClose={() => setUnlockOpen(false)}
+          contentId={content.item.id}
+          contentType={content.contentType}
+          title={content.title}
+          price={content.resolvedPrice}
+          durationHours={content.unlockDurationHours}
+        />
+      )}
+    </>
+  );
 }
 
 export default function WatchPage() {
   const { movieId, episodeId } = useParams();
-  const { canWatch, hasPremium, getAccess } = useAuth();
   const navigate = useNavigate();
 
-  let content: Movie | Episode | null = null;
-  let title = "";
-  let accessMode: "FREE" | "LOCKED" = "FREE";
-  let resolvedPrice = 0;
-  let durationHours = 0;
-  let backHref = "/movies";
+  const content = useMemo(
+    () => findContent(movieId, episodeId),
+    [movieId, episodeId],
+  );
 
-  if (movieId) {
-    content = MOCK_MOVIES.find((m) => m.id === movieId) ?? null;
-    if (content) {
-      const m = content as Movie;
-      title = m.title;
-      accessMode = m.accessMode;
-      resolvedPrice = m.resolvedPrice;
-      durationHours = m.unlockDurationHours;
-      backHref = `/movie/${movieId}`;
-    }
-  } else if (episodeId) {
-    const found = findEpisode(episodeId);
-    if (found) {
-      content = found.ep;
-      const ep = found.ep;
-      title = `${found.series.title} – ${ep.title}`;
-      accessMode = ep.accessMode;
-      resolvedPrice = ep.resolvedPrice;
-      durationHours = ep.unlockDurationHours;
-      backHref = `/series/${found.series.id}`;
-    }
-  }
-
-  if (!content) {
+  if (!content || content.item.publicationStatus !== "PUBLISHED") {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-20 text-center">
-        <p className="text-muted-foreground">Content not found.</p>
-        <Link to="/" className="text-primary hover:underline mt-4 block">Go Home</Link>
+      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center px-4 text-center">
+        <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-full border border-border bg-card">
+          <ListVideo className="h-7 w-7 text-muted-foreground" />
+        </div>
+        <h1 className="mb-2 text-2xl font-bold text-foreground">
+          Content not found
+        </h1>
+        <p className="mb-6 text-sm text-muted-foreground">
+          This title may have been removed or is currently unavailable.
+        </p>
+        <Button onClick={() => navigate("/movies")}>Browse movies</Button>
       </div>
     );
   }
 
-  const access = getAccess(content.id);
-  const watchable = canWatch({ accessMode, publicationStatus: "PUBLISHED", contentId: content.id });
-
-  return (
-    <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
-      <button onClick={() => navigate(backHref)} className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground text-sm mb-6 transition-colors">
-        <ChevronLeft className="w-4 h-4" /> Back to details
-      </button>
-
-      {watchable ? (
-        <div className="rounded-2xl overflow-hidden border border-border bg-black aspect-video flex items-center justify-center relative">
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-4">
-            <div className="w-20 h-20 rounded-full bg-white/10 border border-white/20 flex items-center justify-center">
-              <Play className="w-10 h-10 text-white fill-white ml-1" />
-            </div>
-            <p className="text-white font-semibold text-lg">{title}</p>
-            <p className="text-white/50 text-sm">Video playback placeholder</p>
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-2xl border border-border bg-card aspect-video flex items-center justify-center">
-          <div className="text-center flex flex-col items-center gap-6 max-w-sm px-4">
-            <div className="w-16 h-16 rounded-full bg-muted border border-border flex items-center justify-center">
-              <Lock className="w-8 h-8 text-primary" />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-foreground mb-2">{title}</h2>
-              <p className="text-muted-foreground text-sm mb-2">This content is locked.</p>
-              <p className="text-foreground font-semibold">{formatVND(resolvedPrice)}</p>
-              <p className="text-muted-foreground text-xs">
-                Access for {durationHours >= 24 ? `${durationHours / 24} day${durationHours / 24 !== 1 ? "s" : ""}` : `${durationHours}h`}
-              </p>
-            </div>
-            <div className="flex flex-col gap-3 w-full">
-              <Button onClick={() => navigate(backHref)} variant="primary" fullWidth>
-                Unlock Content
-              </Button>
-              <Button onClick={() => navigate("/subscription")} variant="ghost" fullWidth>
-                <Crown className="w-4 h-4" /> Or get Premium
-              </Button>
-              <Button onClick={() => navigate("/wallet")} variant="outline" fullWidth>
-                <Plus className="w-4 h-4" /> Add Wallet Funds
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="mt-4 p-4 rounded-xl bg-card border border-border">
-        <h3 className="text-foreground font-semibold mb-1">{title}</h3>
-        {access && (
-          <p className="text-emerald-400 text-sm">Unlocked until {new Date(access.expiresAt).toLocaleDateString()}</p>
-        )}
-        {hasPremium && accessMode === "LOCKED" && !access && (
-          <p className="text-amber-400 text-sm flex items-center gap-1"><Crown className="w-3 h-3" /> Included with Premium</p>
-        )}
-      </div>
-    </div>
-  );
+  return <WatchPageContent key={content.item.id} content={content} />;
 }
