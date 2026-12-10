@@ -1,14 +1,33 @@
-import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
+import { apiClient } from "./apiClient";
 import type { WalletTransaction } from "@/types";
 
-/** Lich su giao dich theo user. TODO.API: GET /wallet/transactions?userId= */
-export async function getTransactions(userId: string): Promise<WalletTransaction[]> {
-  return MOCK_TRANSACTIONS.filter((t) => t.userId === userId);
+export interface WalletOverviewResponse {
+  balance: number;
+  recentTransactions: WalletTransaction[];
 }
 
-/** TODO.API: GET /wallet/balance?userId= */
-export async function getBalance(userId: string): Promise<number> {
-  const txs = MOCK_TRANSACTIONS.filter((t) => t.userId === userId);
-  const last = txs[0];
-  return last ? last.balanceAfter : 0;
+export async function getWalletOverview(): Promise<WalletOverviewResponse> {
+  const { data } = await apiClient.get<WalletOverviewResponse>("/wallet");
+  return data;
+}
+
+export async function getTransactions(type?: string): Promise<WalletTransaction[]> {
+  const { data } = await apiClient.get<{
+    transactions: WalletTransaction[];
+    pagination: { total: number; page: number; limit: number };
+  }>("/wallet/transactions", {
+    params: { limit: 100, ...(type ? { type } : {}) },
+  });
+  return data.transactions;
+}
+
+export async function topUpWalletApi(
+  amount: number,
+): Promise<{ balance: number; transaction: WalletTransaction }> {
+  const { data } = await apiClient.post<{
+    message: string;
+    balance: number;
+    transaction: WalletTransaction;
+  }>("/wallet/topup", { amount });
+  return data;
 }

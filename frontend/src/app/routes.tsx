@@ -10,9 +10,11 @@ import SeriesPage from "@/pages/public/SeriesPage";
 import SearchPage from "@/pages/public/SearchPage";
 import MovieDetailPage from "@/pages/public/MovieDetailPage";
 import SeriesDetailPage from "@/pages/public/SeriesDetailPage";
+import LoginPage from "@/pages/public/LoginPage";
+import RegisterPage from "@/pages/public/RegisterPage";
 import NotFoundPage from "@/pages/public/NotFoundPage";
 
-// User (da dang nhap)
+// User (authenticated)
 import WatchPage from "@/pages/user/WatchPage";
 import WalletPage from "@/pages/user/WalletPage";
 import SubscriptionPage from "@/pages/user/SubscriptionPage";
@@ -41,8 +43,9 @@ export const router = createBrowserRouter([
       { path: "search", Component: SearchPage },
       { path: "movie/:movieId", Component: MovieDetailPage },
       { path: "series/:seriesId", Component: SeriesDetailPage },
+      { path: "login", Component: LoginPage },
+      { path: "register", Component: RegisterPage },
 
-      // Nhom route yeu cau dang nhap - spec muc 2
       {
         element: <RequireAuth />,
         children: [
@@ -56,11 +59,6 @@ export const router = createBrowserRouter([
         ],
       },
 
-      // Chua co trang dang nhap that (mock) - tam redirect ve Home
-      { path: "login", element: <Navigate to="/" replace /> },
-      { path: "register", element: <Navigate to="/" replace /> },
-
-      // 404 catch-all
       { path: "*", Component: NotFoundPage },
     ],
   },

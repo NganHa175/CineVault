@@ -1,12 +1,57 @@
-import { MOCK_USERS, USER_BY_STATE } from "@/mocks/users";
-import type { MockUserState, User } from "@/types";
+import { apiClient } from "./apiClient";
+import type { User } from "@/types";
 
-/** Lay user mock theo trang thai dev switcher (spec muc 2). TODO.API: GET /auth/me */
-export async function getUserByMockState(state: MockUserState): Promise<User | null> {
-  return USER_BY_STATE[state] ?? null;
+export interface AuthResponse {
+  message: string;
+  accessToken: string;
+  user: User;
+  isNewUser?: boolean;
 }
 
-/** Tra cuu user bat ky. TODO.API: GET /users/:id */
-export async function getProfile(userId: string): Promise<User | null> {
-  return MOCK_USERS.find((u) => u.id === userId) ?? null;
+export async function loginApi(
+  email: string,
+  password: string,
+): Promise<AuthResponse> {
+  const { data } = await apiClient.post<AuthResponse>("/auth/login", {
+    email,
+    password,
+  });
+  return data;
+}
+
+export async function registerApi(
+  name: string,
+  email: string,
+  password: string,
+): Promise<AuthResponse> {
+  const { data } = await apiClient.post<AuthResponse>("/auth/register", {
+    name,
+    email,
+    password,
+  });
+  return data;
+}
+
+export async function googleLoginApi(input: {
+  credential?: string;
+  accessToken?: string;
+}): Promise<AuthResponse> {
+  const { data } = await apiClient.post<AuthResponse>("/auth/google", input);
+  return data;
+}
+
+export async function getMeApi(): Promise<User> {
+  const { data } = await apiClient.get<User>("/auth/me");
+  return data;
+}
+
+export async function updateProfileApi(input: {
+  name?: string;
+  avatarUrl?: string;
+}): Promise<User> {
+  const { data } = await apiClient.patch<{ message: string; user: User }>(
+    "/auth/profile",
+    input,
+  );
+  return data.user;
 }

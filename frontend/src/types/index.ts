@@ -194,17 +194,19 @@ export interface Recommendation {
 }
 
 // ── Auth Context ──────────────────────────────────────────────────────────────
-export type MockUserState = "GUEST" | "USER" | "PREMIUM" | "ADMIN";
-
 export interface AuthState {
   currentUser: User | null;
-  mockState: MockUserState;
-  setMockState: (state: MockUserState) => void;
+  isLoading: boolean;
   isAuthenticated: boolean;
   isAdmin: boolean;
   hasPremium: boolean;
+  login: (email: string, password: string) => Promise<User>;
+  register: (name: string, email: string, password: string) => Promise<User>;
+  loginWithGoogle: (input: { credential?: string; accessToken?: string }) => Promise<User>;
+  logout: () => void;
+  refreshUser: () => Promise<void>;
   canWatch: (content: { accessMode: AccessMode; publicationStatus: PublicationStatus; contentId: string }) => boolean;
-  unlockContent: (contentId: string, contentType: "MOVIE" | "EPISODE", price: number, durationHours: number, title: string) => boolean;
-  addFunds: (amount: number) => void;
+  unlockContent: (contentId: string, contentType: "MOVIE" | "EPISODE") => Promise<void>;
+  addFunds: (amount: number) => Promise<void>;
   getAccess: (contentId: string) => ContentAccess | undefined;
 }

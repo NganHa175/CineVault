@@ -3,9 +3,7 @@ import { Outlet, useLocation } from "react-router";
 import { Toaster } from "sonner";
 import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
-import DevSwitcher from "@/components/layout/DevSwitcher";
 
-/** Layout cong cong: Navbar + noi dung trang (Outlet) + Footer + DevSwitcher. */
 export default function PublicLayout() {
   const [isDark, setIsDark] = useState(true);
   const location = useLocation();
@@ -29,8 +27,6 @@ export default function PublicLayout() {
       </main>
 
       <Footer />
-
-      <DevSwitcher />
     </div>
   );
 }
