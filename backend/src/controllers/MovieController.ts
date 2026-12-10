@@ -1,4 +1,3 @@
-// MovieController — دریافت request → gọi MovieService → trả response
 import type { Request, Response } from "express";
 import { MovieService } from "../services/MovieService";
 
@@ -11,14 +10,28 @@ export const MovieController = {
       sort: req.query.sort?.toString(),
       page: req.query.page ? Number(req.query.page) : undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined,
-      featured: req.query.featured === "true" ? true : req.query.featured === "false" ? false : undefined,
+      featured:
+        req.query.featured === "true"
+          ? true
+          : req.query.featured === "false"
+            ? false
+            : undefined,
     });
     res.json(result);
   },
 
-  // GET /api/movies/:id (optionalAuth — khách vẫn xem được, user biết thêm quyền của mình)
+  // GET /api/movies/recommendations
+  async recommendations(req: Request, res: Response) {
+    const result = await MovieService.recommendations(req.user!.userId);
+    res.json(result);
+  },
+
+  // GET /api/movies/:id
   async detail(req: Request, res: Response) {
-    const result = await MovieService.detail(req.params.id as string, req.user);
+    const result = await MovieService.detail(
+      req.params.id as string,
+      req.user,
+    );
     res.json(result);
   },
 };

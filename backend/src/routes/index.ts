@@ -1,4 +1,3 @@
-// Gốc /api — mỗi nghiệp vụ một file route, gắn vào đây
 import { Router } from "express";
 import authRoutes from "./auth.routes";
 import moviesRoutes from "./movies.routes";
@@ -6,6 +5,7 @@ import seriesRoutes from "./series.routes";
 import walletRoutes from "./wallet.routes";
 import purchasesRoutes from "./purchases.routes";
 import premiumRoutes from "./premium.routes";
+import collectionsRoutes from "./collections.routes";
 
 export const apiRouter = Router();
 
@@ -15,4 +15,4 @@ apiRouter.use("/series", seriesRoutes);
 apiRouter.use("/wallet", walletRoutes);
 apiRouter.use("/purchases", purchasesRoutes);
 apiRouter.use("/premium", premiumRoutes);
-
+apiRouter.use("/collections", collectionsRoutes);

@@ -1,4 +1,4 @@
-// MovieService — danh mục phim công khai + mapping về đúng kiểu FE đang dùng
+// MovieService — public movie catalog, personalized recommendations, and DTO mapping
 import type { Prisma } from "@prisma/client";
 import type { CastMember } from "../types/content";
 import type { AccessUser } from "../middlewares/auth";
@@ -6,6 +6,8 @@ import { prisma } from "../config/prisma";
 import { AccessService } from "./AccessService";
 import { notFound } from "../utils/httpError";
 import { resolveMovieAccess } from "../utils/price";
+
+export type PriceSourceLabel = "PRESET_1" | "PRESET_2" | "CUSTOM";
 
 export interface MovieDTO {
   id: string;
@@ -25,15 +27,16 @@ export interface MovieDTO {
   playbackUrl?: string | undefined;
   publicationStatus: "PUBLISHED" | "HIDDEN";
   accessMode: "FREE" | "LOCKED";
-  priceSource: "PRESET_1" | "PRESET_2" | "CUSTOM";
+  priceSource: PriceSourceLabel;
   customPrice?: number | undefined;
   resolvedPrice: number;
   unlockDurationHours: number;
   isFeatured?: boolean | undefined;
 }
 
-// Gán nhãn PRESET_1/PRESET_2 theo thứ tự giá tăng dần của các preset đang bật (tối đa 2)
-async function getPresetSources(): Promise<Record<string, "PRESET_1" | "PRESET_2">> {
+export async function getPresetSources(): Promise<
+  Record<string, "PRESET_1" | "PRESET_2">
+> {
   const presets = await prisma.pricePreset.findMany({
     where: { isActive: true },
     orderBy: { amount: "asc" },
@@ -46,21 +49,30 @@ async function getPresetSources(): Promise<Record<string, "PRESET_1" | "PRESET_2
   return map;
 }
 
+export function resolvePriceSourceLabel(
+  customPrice: number | null | undefined,
+  pricePresetId: string | null | undefined,
+  presetSources: Record<string, "PRESET_1" | "PRESET_2">,
+): PriceSourceLabel {
+  if (customPrice != null) return "CUSTOM";
+  if (pricePresetId != null) return presetSources[pricePresetId] ?? "PRESET_1";
+  return "PRESET_1";
+}
+
 function parseCast(value: unknown): CastMember[] {
   return Array.isArray(value) ? (value as CastMember[]) : [];
 }
 
-function mapMovie(
+export function mapMovie(
   m: Parameters<typeof resolveMovieAccess>[0],
   presetSources: Record<string, "PRESET_1" | "PRESET_2">,
 ): MovieDTO {
   const access = resolveMovieAccess(m);
-  const priceSource: MovieDTO["priceSource"] =
-    m.customPrice != null
-      ? "CUSTOM"
-      : m.pricePresetId != null
-        ? (presetSources[m.pricePresetId] ?? "PRESET_1")
-        : "CUSTOM";
+  const priceSource = resolvePriceSourceLabel(
+    m.customPrice,
+    m.pricePresetId,
+    presetSources,
+  );
   return {
     id: m.id,
     title: m.title,
@@ -87,10 +99,14 @@ function mapMovie(
   };
 }
 
-const SORT_OPTIONS = ["popularity", "voteAverage", "releaseYear", "title"] as const;
+const SORT_OPTIONS = [
+  "popularity",
+  "voteAverage",
+  "releaseYear",
+  "title",
+] as const;
 type SortKey = (typeof SORT_OPTIONS)[number];
 
-// Xây orderBy an toàn kiểu (tránh key tính động làm type bị widen)
 function orderByFor(key: SortKey): Prisma.MovieOrderByWithRelationInput {
   switch (key) {
     case "voteAverage":
@@ -98,14 +114,14 @@ function orderByFor(key: SortKey): Prisma.MovieOrderByWithRelationInput {
     case "releaseYear":
       return { releaseYear: "desc" };
     case "title":
-      return { title: "desc" };
+      return { title: "asc" };
     default:
       return { popularity: "desc" };
   }
 }
 
 export const MovieService = {
-  // GET /api/movies?q&genre&sort&page&limit&featured — chỉ phim PUBLISHED
+  // GET /api/movies?q&genre&sort&page&limit&featured
   async list(query: {
     q?: string | undefined;
     genre?: string | undefined;
@@ -115,8 +131,9 @@ export const MovieService = {
     featured?: boolean | undefined;
   }) {
     const page = Math.max(1, Math.trunc(query.page ?? 1));
-    const limit = Math.min(60, Math.max(1, Math.trunc(query.limit ?? 24)));
-    const sortKey: SortKey = SORT_OPTIONS.find((s) => s === query.sort) ?? "popularity";
+    const limit = Math.min(100, Math.max(1, Math.trunc(query.limit ?? 60)));
+    const sortKey: SortKey =
+      SORT_OPTIONS.find((s) => s === query.sort) ?? "popularity";
 
     const where = {
       publicationStatus: "PUBLISHED" as const,
@@ -126,7 +143,12 @@ export const MovieService = {
         ? {
             OR: [
               { title: { contains: query.q, mode: "insensitive" as const } },
-              { originalTitle: { contains: query.q, mode: "insensitive" as const } },
+              {
+                originalTitle: {
+                  contains: query.q,
+                  mode: "insensitive" as const,
+                },
+              },
               { director: { contains: query.q, mode: "insensitive" as const } },
             ],
           }
@@ -151,15 +173,88 @@ export const MovieService = {
     };
   },
 
-  // GET /api/movies/:id — chi tiết + quyền xem của người dùng hiện tại (nếu có)
+  // GET /api/movies/recommendations
+  async recommendations(userId: string) {
+    const [favorites, history, allMovies, presetSources] = await Promise.all([
+      prisma.favorite.findMany({
+        where: { userId },
+        include: {
+          movie: { select: { id: true, genres: true } },
+          series: { select: { genres: true } },
+        },
+      }),
+      prisma.watchHistory.findMany({
+        where: { userId },
+        include: {
+          movie: { select: { id: true, genres: true } },
+          episode: {
+            select: {
+              season: { select: { series: { select: { genres: true } } } },
+            },
+          },
+        },
+      }),
+      prisma.movie.findMany({
+        where: { publicationStatus: "PUBLISHED" },
+        include: { pricePreset: true },
+        orderBy: { popularity: "desc" },
+      }),
+      getPresetSources(),
+    ]);
+
+    const genreWeights = new Map<string, number>();
+    const bump = (genres: string[] | undefined, weight: number) => {
+      if (!genres) return;
+      for (const g of genres) {
+        genreWeights.set(g, (genreWeights.get(g) ?? 0) + weight);
+      }
+    };
+
+    for (const fav of favorites) {
+      bump(fav.movie?.genres, 3);
+      bump(fav.series?.genres, 2);
+    }
+
+    const completedMovieIds = new Set<string>();
+    for (const h of history) {
+      bump(h.movie?.genres, 2);
+      bump(h.episode?.season.series.genres, 1);
+      if (
+        h.movieId &&
+        h.totalSeconds > 0 &&
+        h.progressSeconds / h.totalSeconds >= 0.9
+      ) {
+        completedMovieIds.add(h.movieId);
+      }
+    }
+
+    const scored = allMovies
+      .filter((m) => !completedMovieIds.has(m.id))
+      .map((m) => {
+        const genreScore = m.genres.reduce(
+          (acc, g) => acc + (genreWeights.get(g) ?? 0),
+          0,
+        );
+        return {
+          movie: mapMovie(m, presetSources),
+          score: genreScore * 10 + m.voteAverage + m.popularity / 50,
+        };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 10)
+      .map((item) => item.movie);
+
+    return { movies: scored };
+  },
+
+  // GET /api/movies/:id
   async detail(id: string, viewer?: AccessUser | undefined) {
     const movie = await prisma.movie.findUnique({
       where: { id },
       include: { pricePreset: true },
     });
-    // Phim bị ẩn coi như không tồn tại với người dùng thường
     if (!movie || movie.publicationStatus !== "PUBLISHED") {
-      throw notFound("Không tìm thấy phim");
+      throw notFound("Movie not found");
     }
     const presetSources = await getPresetSources();
     const viewerInfo = await AccessService.viewerInfo(viewer, {

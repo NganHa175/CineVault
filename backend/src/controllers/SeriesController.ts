@@ -1,4 +1,3 @@
-// SeriesController
 import type { Request, Response } from "express";
 import { SeriesService } from "../services/SeriesService";
 
@@ -13,8 +12,19 @@ export const SeriesController = {
     res.json(result);
   },
 
+  async episodeDetail(req: Request, res: Response) {
+    const result = await SeriesService.episodeDetail(
+      req.params.episodeId as string,
+      req.user,
+    );
+    res.json(result);
+  },
+
   async detail(req: Request, res: Response) {
-    const result = await SeriesService.detail(req.params.id as string, req.user);
+    const result = await SeriesService.detail(
+      req.params.id as string,
+      req.user,
+    );
     res.json(result);
   },
 };
