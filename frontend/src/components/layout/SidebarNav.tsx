@@ -1,9 +1,10 @@
 import { NavLink } from "react-router";
-import { LayoutDashboard, Film, DollarSign, Users, Receipt } from "lucide-react";
+import { LayoutDashboard, Film, Upload, DollarSign, Users, Receipt } from "lucide-react";
 
 const ADMIN_NAV = [
   { label: "Dashboard", to: "/admin", icon: LayoutDashboard, end: true },
   { label: "Content", to: "/admin/content", icon: Film },
+  { label: "Upload Movie", to: "/admin/upload", icon: Upload },
   { label: "Pricing", to: "/admin/pricing", icon: DollarSign },
   { label: "Users", to: "/admin/users", icon: Users },
   { label: "Transactions", to: "/admin/transactions", icon: Receipt },

@@ -1,0 +1,831 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type DragEvent,
+} from "react";
+import { useNavigate } from "react-router";
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  FileVideo,
+  Film,
+  Image,
+  Info,
+  Lock,
+  Save,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import Button from "@/components/ui/Button";
+import { formatVND } from "@/lib/format";
+import { MOCK_PRICE_PRESETS } from "@/mocks/pricing";
+import type { AccessMode, PriceSource, PublicationStatus } from "@/types";
+
+type UploadField = "video" | "poster" | "backdrop";
+
+interface FileDropzoneProps {
+  accept: string;
+  description: string;
+  file: File | null;
+  icon: ComponentType<{ className?: string }>;
+  label: string;
+  onChange: (file: File | null) => void;
+  previewUrl?: string;
+}
+
+const GENRES = [
+  "Action",
+  "Adventure",
+  "Animation",
+  "Comedy",
+  "Crime",
+  "Documentary",
+  "Drama",
+  "Fantasy",
+  "Horror",
+  "Mystery",
+  "Romance",
+  "Sci-Fi",
+  "Thriller",
+];
+
+const inputClass =
+  "w-full rounded-xl border border-border bg-muted px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/60 focus:outline-none focus:ring-2 focus:ring-primary/10";
+
+function formatFileSize(bytes: number) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function FileDropzone({
+  accept,
+  description,
+  file,
+  icon: Icon,
+  label,
+  onChange,
+  previewUrl,
+}: FileDropzoneProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+
+  function handleDrop(event: DragEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    setDragging(false);
+    const droppedFile = event.dataTransfer.files[0];
+    if (droppedFile) onChange(droppedFile);
+  }
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between">
+        <label className="text-xs font-semibold text-foreground">{label}</label>
+        {file && (
+          <button
+            type="button"
+            onClick={() => onChange(null)}
+            className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-red-400"
+          >
+            <X className="h-3 w-3" /> Remove
+          </button>
+        )}
+      </div>
+
+      {file ? (
+        <div className="relative overflow-hidden rounded-xl border border-border bg-muted">
+          {previewUrl ? (
+            <img
+              src={previewUrl}
+              alt={`${label} preview`}
+              className="h-40 w-full object-cover"
+            />
+          ) : (
+            <div className="flex h-32 items-center justify-center bg-black/20">
+              <FileVideo className="h-10 w-10 text-primary" />
+            </div>
+          )}
+          <div className="flex items-center gap-3 border-t border-border px-4 py-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
+              <Check className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-foreground">
+                {file.name}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {formatFileSize(file.size)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              className="text-xs font-semibold text-primary hover:text-red-400"
+            >
+              Replace
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={() => setDragging(false)}
+          onDrop={handleDrop}
+          className={`flex w-full flex-col items-center justify-center rounded-xl border border-dashed px-4 py-8 text-center transition-colors ${
+            dragging
+              ? "border-primary bg-primary/10"
+              : "border-border bg-muted/40 hover:border-primary/50 hover:bg-muted/70"
+          }`}
+        >
+          <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-card text-primary shadow-sm">
+            <Icon className="h-5 w-5" />
+          </span>
+          <span className="text-sm font-semibold text-foreground">
+            Drop file here or click to browse
+          </span>
+          <span className="mt-1 text-xs text-muted-foreground">
+            {description}
+          </span>
+        </button>
+      )}
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        className="hidden"
+        onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+      />
+    </div>
+  );
+}
+
+export default function AdminMovieUploadPage() {
+  const navigate = useNavigate();
+  const presets = MOCK_PRICE_PRESETS.filter((preset) => preset.isActive);
+  const [files, setFiles] = useState<Record<UploadField, File | null>>({
+    video: null,
+    poster: null,
+    backdrop: null,
+  });
+  const [previewUrls, setPreviewUrls] = useState({ poster: "", backdrop: "" });
+  const previewUrlsRef = useRef(previewUrls);
+  const uploadIntervalRef = useRef<number | null>(null);
+  const uploadTimeoutRef = useRef<number | null>(null);
+
+  const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [form, setForm] = useState({
+    title: "",
+    originalTitle: "",
+    overview: "",
+    releaseYear: String(new Date().getFullYear()),
+    runtimeMinutes: "",
+    director: "",
+    cast: "",
+    trailerUrl: "",
+    accessMode: "FREE" as AccessMode,
+    priceSource: "PRESET_1" as PriceSource,
+    customPrice: "",
+    unlockDurationHours: "24",
+    publicationStatus: "PUBLISHED" as PublicationStatus,
+    featured: false,
+  });
+
+  useEffect(() => {
+    previewUrlsRef.current = previewUrls;
+  }, [previewUrls]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlsRef.current.poster) {
+        URL.revokeObjectURL(previewUrlsRef.current.poster);
+      }
+      if (previewUrlsRef.current.backdrop) {
+        URL.revokeObjectURL(previewUrlsRef.current.backdrop);
+      }
+      if (uploadIntervalRef.current !== null) {
+        window.clearInterval(uploadIntervalRef.current);
+      }
+      if (uploadTimeoutRef.current !== null) {
+        window.clearTimeout(uploadTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  function updateFile(field: UploadField, file: File | null) {
+    setFiles((current) => ({ ...current, [field]: file }));
+    if (field === "poster" || field === "backdrop") {
+      setPreviewUrls((current) => {
+        if (current[field]) URL.revokeObjectURL(current[field]);
+        return {
+          ...current,
+          [field]: file ? URL.createObjectURL(file) : "",
+        };
+      });
+    }
+  }
+
+  function toggleGenre(genre: string) {
+    setSelectedGenres((current) =>
+      current.includes(genre)
+        ? current.filter((item) => item !== genre)
+        : [...current, genre],
+    );
+  }
+
+  function resolvedPrice() {
+    if (form.priceSource === "PRESET_1") return presets[0]?.amount ?? 0;
+    if (form.priceSource === "PRESET_2") return presets[1]?.amount ?? 0;
+    return Number(form.customPrice) || 0;
+  }
+
+  function validate() {
+    if (!form.title.trim()) return "Enter a movie title";
+    if (!form.overview.trim()) return "Enter a movie overview";
+    if (!files.video) return "Select a movie video file";
+    if (!files.poster) return "Select a poster image";
+    if (selectedGenres.length === 0) return "Select at least one genre";
+    if (!form.releaseYear || Number(form.releaseYear) < 1888) {
+      return "Enter a valid release year";
+    }
+    if (!form.runtimeMinutes || Number(form.runtimeMinutes) <= 0) {
+      return "Enter a valid runtime";
+    }
+    if (form.accessMode === "LOCKED" && resolvedPrice() <= 0) {
+      return "Set a valid price";
+    }
+    return null;
+  }
+
+  function handleSaveDraft() {
+    if (!form.title.trim()) {
+      toast.error("Enter a movie title before saving");
+      return;
+    }
+    toast.success("Movie draft saved locally");
+  }
+
+  function handleUpload() {
+    const error = validate();
+    if (error) {
+      toast.error(error);
+      return;
+    }
+
+    setIsUploading(true);
+    setUploadProgress(8);
+    uploadIntervalRef.current = window.setInterval(() => {
+      setUploadProgress((current) => {
+        const next = Math.min(
+          current + Math.max(4, Math.round(Math.random() * 14)),
+          100,
+        );
+        if (next === 100) {
+          if (uploadIntervalRef.current !== null) {
+            window.clearInterval(uploadIntervalRef.current);
+            uploadIntervalRef.current = null;
+          }
+          uploadTimeoutRef.current = window.setTimeout(() => {
+            setIsUploading(false);
+            toast.success(
+              form.publicationStatus === "PUBLISHED"
+                ? `"${form.title}" uploaded and published`
+                : `"${form.title}" uploaded as hidden`,
+            );
+            navigate("/admin/content");
+          }, 500);
+        }
+        return next;
+      });
+    }, 240);
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl">
+      <button
+        type="button"
+        onClick={() => navigate("/admin/content")}
+        className="mb-5 flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ArrowLeft className="h-4 w-4" /> Back to Content
+      </button>
+
+      <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <div className="mb-2 flex items-center gap-2">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/15 text-primary">
+              <Upload className="h-4 w-4" />
+            </span>
+            <span className="text-xs font-bold uppercase tracking-[0.18em] text-primary">
+              New release
+            </span>
+          </div>
+          <h1 className="text-2xl font-bold text-foreground">Upload Movie</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Add the video, artwork, metadata, and access settings in one place.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            variant="secondary"
+            onClick={handleSaveDraft}
+            disabled={isUploading}
+          >
+            <Save className="h-4 w-4" /> Save Draft
+          </Button>
+          <Button onClick={handleUpload} disabled={isUploading}>
+            <Upload className="h-4 w-4" /> Upload Movie
+          </Button>
+        </div>
+      </div>
+
+      {isUploading && (
+        <div className="mb-6 rounded-2xl border border-primary/30 bg-primary/5 p-4">
+          <div className="mb-2 flex items-center justify-between text-sm">
+            <div className="flex items-center gap-2 font-semibold text-foreground">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
+              Uploading and processing movie
+            </div>
+            <span className="font-bold text-primary">{uploadProgress}%</span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-primary transition-all duration-300"
+              style={{ width: `${uploadProgress}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Keep this page open while CineVault prepares the video for
+            streaming.
+          </p>
+        </div>
+      )}
+
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-6">
+          <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
+            <div className="mb-5 flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <FileVideo className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Media Files
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Upload source video and artwork
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-5">
+              <FileDropzone
+                label="Movie video *"
+                accept="video/mp4,video/webm,video/x-matroska"
+                description="MP4, WebM or MKV · recommended 1080p or higher"
+                file={files.video}
+                onChange={(file) => updateFile("video", file)}
+                icon={FileVideo}
+              />
+              <div className="grid gap-5 sm:grid-cols-2">
+                <FileDropzone
+                  label="Poster *"
+                  accept="image/png,image/jpeg,image/webp"
+                  description="JPG, PNG or WebP · 2:3 ratio"
+                  file={files.poster}
+                  onChange={(file) => updateFile("poster", file)}
+                  icon={Image}
+                  previewUrl={previewUrls.poster}
+                />
+                <FileDropzone
+                  label="Backdrop"
+                  accept="image/png,image/jpeg,image/webp"
+                  description="JPG, PNG or WebP · 16:9 ratio"
+                  file={files.backdrop}
+                  onChange={(file) => updateFile("backdrop", file)}
+                  icon={Image}
+                  previewUrl={previewUrls.backdrop}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
+            <div className="mb-5 flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-500/10 text-blue-400">
+                <Info className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Movie Details
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Information shown throughout CineVault
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Movie title *
+                </label>
+                <input
+                  value={form.title}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      title: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. The Last Horizon"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Original title
+                </label>
+                <input
+                  value={form.originalTitle}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      originalTitle: event.target.value,
+                    }))
+                  }
+                  placeholder="Original language title"
+                  className={inputClass}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Overview *
+                </label>
+                <textarea
+                  value={form.overview}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      overview: event.target.value,
+                    }))
+                  }
+                  rows={5}
+                  maxLength={1000}
+                  placeholder="Write a compelling summary of the movie..."
+                  className={`${inputClass} resize-none`}
+                />
+                <p className="mt-1 text-right text-[11px] text-muted-foreground">
+                  {form.overview.length}/1000
+                </p>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Release year *
+                </label>
+                <input
+                  type="number"
+                  min="1888"
+                  max="2100"
+                  value={form.releaseYear}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      releaseYear: event.target.value,
+                    }))
+                  }
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Runtime (minutes) *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  value={form.runtimeMinutes}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      runtimeMinutes: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. 126"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Director
+                </label>
+                <input
+                  value={form.director}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      director: event.target.value,
+                    }))
+                  }
+                  placeholder="Director name"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Cast
+                </label>
+                <input
+                  value={form.cast}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      cast: event.target.value,
+                    }))
+                  }
+                  placeholder="Separate names with commas"
+                  className={inputClass}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  Trailer YouTube URL
+                </label>
+                <input
+                  type="url"
+                  value={form.trailerUrl}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      trailerUrl: event.target.value,
+                    }))
+                  }
+                  placeholder="https://youtube.com/watch?v=..."
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 border-t border-border pt-5">
+              <label className="mb-3 block text-xs font-semibold text-muted-foreground">
+                Genres *{" "}
+                <span className="font-normal">· select all that apply</span>
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {GENRES.map((genre) => {
+                  const selected = selectedGenres.includes(genre);
+                  return (
+                    <button
+                      key={genre}
+                      type="button"
+                      onClick={() => toggleGenre(genre)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        selected
+                          ? "border-primary bg-primary text-white"
+                          : "border-border bg-muted text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                      }`}
+                    >
+                      {selected && <Check className="mr-1 inline h-3 w-3" />}
+                      {genre}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <aside className="space-y-6 lg:sticky lg:top-6">
+          <section className="rounded-2xl border border-border bg-card p-5">
+            <div className="mb-4 flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400">
+                <Lock className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-foreground">
+                  Access & Pricing
+                </h2>
+                <p className="text-[11px] text-muted-foreground">
+                  Choose how viewers can watch
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(["FREE", "LOCKED"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() =>
+                    setForm((current) => ({ ...current, accessMode: mode }))
+                  }
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors ${
+                    form.accessMode === mode
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-muted text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            {form.accessMode === "LOCKED" && (
+              <div className="mt-4 space-y-4 border-t border-border pt-4">
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                    Price
+                  </label>
+                  <select
+                    value={form.priceSource}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        priceSource: event.target.value as PriceSource,
+                      }))
+                    }
+                    className={inputClass}
+                  >
+                    {presets[0] && (
+                      <option value="PRESET_1">
+                        {presets[0].name} · {formatVND(presets[0].amount)}
+                      </option>
+                    )}
+                    {presets[1] && (
+                      <option value="PRESET_2">
+                        {presets[1].name} · {formatVND(presets[1].amount)}
+                      </option>
+                    )}
+                    <option value="CUSTOM">Custom price</option>
+                  </select>
+                </div>
+                {form.priceSource === "CUSTOM" && (
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                      Custom price (VND)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={form.customPrice}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          customPrice: event.target.value,
+                        }))
+                      }
+                      placeholder="e.g. 5000"
+                      className={inputClass}
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                    Unlock duration (hours)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={form.unlockDurationHours}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        unlockDurationHours: event.target.value,
+                      }))
+                    }
+                    className={inputClass}
+                  />
+                </div>
+                <div className="rounded-xl border border-border bg-muted/60 p-3">
+                  <p className="text-[11px] text-muted-foreground">
+                    Viewer price
+                  </p>
+                  <p className="mt-0.5 text-lg font-black text-foreground">
+                    {formatVND(resolvedPrice())}
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-2xl border border-border bg-card p-5">
+            <h2 className="mb-4 text-sm font-bold text-foreground">
+              Publishing
+            </h2>
+            <div className="space-y-2">
+              {(["PUBLISHED", "HIDDEN"] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() =>
+                    setForm((current) => ({
+                      ...current,
+                      publicationStatus: status,
+                    }))
+                  }
+                  className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors ${
+                    form.publicationStatus === status
+                      ? "border-primary bg-primary/10"
+                      : "border-border bg-muted/50 hover:border-primary/30"
+                  }`}
+                >
+                  <span
+                    className={`flex h-5 w-5 items-center justify-center rounded-full border ${
+                      form.publicationStatus === status
+                        ? "border-primary bg-primary"
+                        : "border-border"
+                    }`}
+                  >
+                    {form.publicationStatus === status && (
+                      <Check className="h-3 w-3 text-white" />
+                    )}
+                  </span>
+                  <span>
+                    <span className="block text-xs font-bold text-foreground">
+                      {status === "PUBLISHED" ? "Publish now" : "Keep hidden"}
+                    </span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      {status === "PUBLISHED"
+                        ? "Visible after processing"
+                        : "Only admins can view it"}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <label className="mt-4 flex cursor-pointer items-center justify-between rounded-xl border border-border bg-muted/50 p-3">
+              <span className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-amber-400" />
+                <span>
+                  <span className="block text-xs font-bold text-foreground">
+                    Featured title
+                  </span>
+                  <span className="block text-[11px] text-muted-foreground">
+                    Promote on the home page
+                  </span>
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={form.featured}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    featured: event.target.checked,
+                  }))
+                }
+                className="h-4 w-4 accent-primary"
+              />
+            </label>
+          </section>
+
+          <div className="rounded-2xl border border-border bg-muted/30 p-4">
+            <div className="mb-2 flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              <p className="text-xs font-bold text-foreground">
+                Before uploading
+              </p>
+            </div>
+            <ul className="space-y-1.5 text-[11px] leading-relaxed text-muted-foreground">
+              <li>• Use video files you have permission to distribute.</li>
+              <li>• Poster should be 2:3 and backdrop should be 16:9.</li>
+              <li>• Verify pricing and publishing status before upload.</li>
+            </ul>
+          </div>
+
+          <div className="flex gap-2 lg:hidden">
+            <Button
+              fullWidth
+              variant="secondary"
+              onClick={handleSaveDraft}
+              disabled={isUploading}
+            >
+              <Save className="h-4 w-4" /> Draft
+            </Button>
+            <Button fullWidth onClick={handleUpload} disabled={isUploading}>
+              <Film className="h-4 w-4" /> Upload
+            </Button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

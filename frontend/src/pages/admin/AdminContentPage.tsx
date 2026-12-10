@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { Edit, Eye, EyeOff, Lock, Unlock, Film, Tv } from "lucide-react";
+import { Edit, Eye, EyeOff, Lock, Unlock, Film, Tv, Upload } from "lucide-react";
 import { Link } from "react-router";
 import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
 import type { PublicationStatus, AccessMode } from "@/types";
@@ -48,9 +48,20 @@ export default function AdminContentPage() {
     <div>
       <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
         <h1 className="text-2xl font-bold text-foreground">Content Management</h1>
-        <button className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-white text-sm font-semibold hover:bg-red-700 transition-colors">
-          Import from TMDb
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-muted border border-border text-foreground text-sm font-semibold hover:bg-muted/70 transition-colors"
+          >
+            Import from TMDb
+          </button>
+          <Link
+            to="/admin/upload"
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-white text-sm font-semibold hover:bg-red-700 transition-colors"
+          >
+            <Upload className="w-4 h-4" /> Upload Movie
+          </Link>
+        </div>
       </div>
 
       {/* Filters */}

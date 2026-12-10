@@ -24,6 +24,7 @@ import ProfilePage from "@/pages/user/ProfilePage";
 import AdminDashboardPage from "@/pages/admin/AdminDashboardPage";
 import AdminContentPage from "@/pages/admin/AdminContentPage";
 import AdminMovieEditorPage from "@/pages/admin/AdminMovieEditorPage";
+import AdminMovieUploadPage from "@/pages/admin/AdminMovieUploadPage";
 import AdminSeasonEditorPage from "@/pages/admin/AdminSeasonEditorPage";
 import AdminPricingPage from "@/pages/admin/AdminPricingPage";
 import AdminUsersPage from "@/pages/admin/AdminUsersPage";
@@ -69,6 +70,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, Component: AdminDashboardPage },
       { path: "content", Component: AdminContentPage },
+      { path: "upload", Component: AdminMovieUploadPage },
       { path: "movies/:movieId", Component: AdminMovieEditorPage },
       { path: "series/:seriesId", Component: AdminContentPage },
       { path: "series/:seriesId/seasons/:seasonId", Component: AdminSeasonEditorPage },
