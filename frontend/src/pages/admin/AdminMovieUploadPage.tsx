@@ -20,10 +20,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import { formatVND } from "@/lib/format";
-import { MOCK_PRICE_PRESETS } from "@/mocks/pricing";
+import { getErrorMessage } from "@/services/apiClient";
+import { createMovieApi, getPricingSettings } from "@/services/adminService";
 import type { AccessMode, PriceSource, PublicationStatus } from "@/types";
 
 type UploadField = "video" | "poster" | "backdrop";
@@ -50,7 +52,7 @@ const GENRES = [
   "Horror",
   "Mystery",
   "Romance",
-  "Sci-Fi",
+  "SciFi",
   "Thriller",
 ];
 
@@ -65,6 +67,35 @@ function formatFileSize(bytes: number) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function imageFileToDataUrl(
+  file: File,
+  maxWidth: number,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image file"));
+    reader.onload = () => {
+      const imgEl = new window.Image();
+      imgEl.onerror = () => resolve(String(reader.result));
+      imgEl.onload = () => {
+        const scale = Math.min(1, maxWidth / imgEl.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(imgEl.width * scale));
+        canvas.height = Math.max(1, Math.round(imgEl.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(imgEl, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      imgEl.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function FileDropzone({
@@ -177,7 +208,16 @@ function FileDropzone({
 
 export default function AdminMovieUploadPage() {
   const navigate = useNavigate();
-  const presets = MOCK_PRICE_PRESETS.filter((preset) => preset.isActive);
+  const queryClient = useQueryClient();
+
+  const { data: pricingData } = useQuery({
+    queryKey: ["admin", "pricing"],
+    queryFn: getPricingSettings,
+  });
+
+  const presets = (pricingData?.presets ?? []).filter(
+    (preset) => preset.isActive,
+  );
   const [files, setFiles] = useState<Record<UploadField, File | null>>({
     video: null,
     poster: null,
@@ -186,7 +226,6 @@ export default function AdminMovieUploadPage() {
   const [previewUrls, setPreviewUrls] = useState({ poster: "", backdrop: "" });
   const previewUrlsRef = useRef(previewUrls);
   const uploadIntervalRef = useRef<number | null>(null);
-  const uploadTimeoutRef = useRef<number | null>(null);
 
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
@@ -222,9 +261,6 @@ export default function AdminMovieUploadPage() {
       }
       if (uploadIntervalRef.current !== null) {
         window.clearInterval(uploadIntervalRef.current);
-      }
-      if (uploadTimeoutRef.current !== null) {
-        window.clearTimeout(uploadTimeoutRef.current);
       }
     };
   }, []);
@@ -282,7 +318,7 @@ export default function AdminMovieUploadPage() {
     toast.success("Movie draft saved locally");
   }
 
-  function handleUpload() {
+  async function handleUpload() {
     const error = validate();
     if (error) {
       toast.error(error);
@@ -290,31 +326,64 @@ export default function AdminMovieUploadPage() {
     }
 
     setIsUploading(true);
-    setUploadProgress(8);
+    setUploadProgress(15);
     uploadIntervalRef.current = window.setInterval(() => {
-      setUploadProgress((current) => {
-        const next = Math.min(
-          current + Math.max(4, Math.round(Math.random() * 14)),
-          100,
-        );
-        if (next === 100) {
-          if (uploadIntervalRef.current !== null) {
-            window.clearInterval(uploadIntervalRef.current);
-            uploadIntervalRef.current = null;
-          }
-          uploadTimeoutRef.current = window.setTimeout(() => {
-            setIsUploading(false);
-            toast.success(
-              form.publicationStatus === "PUBLISHED"
-                ? `"${form.title}" uploaded and published`
-                : `"${form.title}" uploaded as hidden`,
-            );
-            navigate("/admin/content");
-          }, 500);
-        }
-        return next;
+      setUploadProgress((current) => Math.min(current + 12, 88));
+    }, 180);
+
+    try {
+      const posterUrl = await imageFileToDataUrl(files.poster!, 600);
+      const backdropUrl = files.backdrop
+        ? await imageFileToDataUrl(files.backdrop, 1200)
+        : undefined;
+
+      await createMovieApi({
+        title: form.title.trim(),
+        originalTitle: form.originalTitle.trim() || undefined,
+        overview: form.overview.trim(),
+        posterUrl,
+        backdropUrl,
+        trailerUrl: form.trailerUrl.trim() || undefined,
+        genres: selectedGenres,
+        releaseYear: Number(form.releaseYear),
+        runtimeMinutes: Number(form.runtimeMinutes),
+        director: form.director.trim() || undefined,
+        cast: form.cast.trim() || undefined,
+        accessMode: form.accessMode,
+        priceSource: form.priceSource,
+        customPrice:
+          form.priceSource === "CUSTOM"
+            ? Number(form.customPrice) || 0
+            : undefined,
+        unlockDurationHours: Number(form.unlockDurationHours) || 24,
+        publicationStatus: form.publicationStatus,
+        isFeatured: form.featured,
       });
-    }, 240);
+
+      if (uploadIntervalRef.current !== null) {
+        window.clearInterval(uploadIntervalRef.current);
+        uploadIntervalRef.current = null;
+      }
+      setUploadProgress(100);
+
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["movies"] });
+
+      toast.success(
+        form.publicationStatus === "PUBLISHED"
+          ? `"${form.title}" uploaded and published`
+          : `"${form.title}" uploaded as hidden`,
+      );
+      navigate("/admin/content");
+    } catch (err) {
+      if (uploadIntervalRef.current !== null) {
+        window.clearInterval(uploadIntervalRef.current);
+        uploadIntervalRef.current = null;
+      }
+      setIsUploading(false);
+      setUploadProgress(0);
+      toast.error(getErrorMessage(err, "Upload failed"));
+    }
   }
 
   return (
@@ -361,7 +430,7 @@ export default function AdminMovieUploadPage() {
           <div className="mb-2 flex items-center justify-between text-sm">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
-              Uploading and processing movie
+              Uploading and saving movie to CineVault database
             </div>
             <span className="font-bold text-primary">{uploadProgress}%</span>
           </div>
@@ -372,7 +441,7 @@ export default function AdminMovieUploadPage() {
             />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Keep this page open while CineVault prepares the video for
+            Keep this page open while CineVault prepares the movie for
             streaming.
           </p>
         </div>
@@ -763,7 +832,7 @@ export default function AdminMovieUploadPage() {
                     </span>
                     <span className="block text-[11px] text-muted-foreground">
                       {status === "PUBLISHED"
-                        ? "Visible after processing"
+                        ? "Visible immediately in catalog"
                         : "Only admins can view it"}
                     </span>
                   </span>

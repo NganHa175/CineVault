@@ -1,63 +1,63 @@
 # 🎬 CineVault — Hướng dẫn chạy dự án
 
-> Tài liệu dành cho thành viên đồ án. Cập nhật: sau Giai đoạn 1 (đưa UI gốc vào dự án).
-
-## 1. Dự án gồm những gì?
+## 1. Kiến trúc dự án
 
 | Thư mục | Vai trò | Công nghệ |
 |---|---|---|
-| `frontend/` | Giao diện website (UI gốc giữ nguyên 100%) | React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + React Router 7 + Radix UI/shadcn |
-| `backend/` | API server + kết nối database | Express 5 + TypeScript + Prisma ORM + PostgreSQL *(đang xây dựng)* |
-| `docs/` | Tài liệu + bản sao nguồn UI gốc (`figmaCinevault.txt`) + công cụ hỗ trợ | — |
+| `frontend/` | Giao diện người dùng & trang quản trị | React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + React Router 7 + TanStack Query |
+| `backend/` | REST API + xác thực JWT / Google OAuth + Database | Express 5 + TypeScript + Prisma ORM + PostgreSQL + Zod |
+| `docs/` | Tài liệu hướng dẫn & đặc tả | — |
 
-## 2. Chuẩn bị (chỉ làm 1 lần)
+## 2. Chuẩn bị môi trường
 
-- Cài **Node.js 22 trở lên** (máy dự án đang dùng v24 — OK).
-- Mở **Command Prompt** (gõ `cmd` trong Start menu) thay cho PowerShell nếu PowerShell báo lỗi chạy script.
-  - Lỗi điển hình: `npm.ps1 cannot be loaded because running scripts is disabled`.
-  - Cách khắc phục trong PowerShell (chỉ làm 1 lần): mở PowerShell với quyền **Run as Administrator**, gõ:
-    `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`
+- **Node.js 22+** (máy hiện tại v24 — OK) và **PostgreSQL** chạy tại `localhost:5432`.
+- Nếu PowerShell chặn chạy `npm.ps1`, dùng `npm.cmd ...` hoặc chạy 1 lần:
+  ```powershell
+  Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+  ```
 
-## 3. Chạy giao diện (Frontend)
+## 3. Khởi chạy Backend & Seed tài khoản mẫu
 
-```cmd
-cd frontend
-npm install        (chỉ lần đầu, hoặc khi thêm thư viện mới)
-npm run dev
-```
+1. Cấu hình `backend/.env`:
+   ```env
+   DATABASE_URL="postgresql://postgres:789654@localhost:5432/cinevault?schema=public"
+   PORT=3000
+   CLIENT_URL=http://localhost:5173
+   JWT_SECRET=cinevault_jwt_dev_secret_2026
+   GOOGLE_CLIENT_ID=""
+   ```
+2. Đồng bộ schema, seed dữ liệu & chạy server:
+   ```cmd
+   cd backend
+   npm install
+   npx prisma db push
+   npm run seed
+   npm run dev
+   ```
+   Backend chạy tại: **http://localhost:3000** (kiểm tra nhanh: `http://localhost:3000/health`).
 
-Mở trình duyệt tại: **http://localhost:5173**
+## 4. Khởi chạy Frontend
 
-### Thử nhanh các vai người dùng
-Góc trái-dưới màn hình có nút **`Dev: ...`** — bấm để đổi vai: `Guest → User → Premium → Admin`.
-Each vai sẽ hiện/ẩn các trang kể cả trang quản trị `/admin`.
+1. (Tuỳ chọn) Tạo `frontend/.env` nếu dùng Google OAuth thật:
+   ```env
+   VITE_API_URL=http://localhost:3000/api
+   VITE_GOOGLE_CLIENT_ID=your_google_oauth_client_id.apps.googleusercontent.com
+   ```
+2. Chạy dev server:
+   ```cmd
+   cd frontend
+   npm install
+   npm run dev
+   ```
+   Mở trình duyệt tại: **http://localhost:5173**
 
-### Các trang nên thử (kiểm thử nội bộ)
-| Trang | Đường dẫn |
-|---|---|
-| Trang chủ (hero poster + FAQ) | `/` |
-| Danh sách phim | `/movies` |
-| Danh sách series | `/series` |
-| Tìm kiếm | `/search` |
-| Chi tiết phim | `/movie/1` |
-| Xem phim | `/watch/movie/1` |
-| Ví / Nạp tiền | `/wallet` |
-| Gói Premium | `/subscription` |
-| Yêu thích / Lịch sử / Hồ sơ | `/favorites`, `/history`, `/profile` |
-| Quản trị | `/admin` (Dashboard, Content, Pricing, Users, Transactions) |
+## 5. Tài khoản mẫu (Demo Accounts)
 
-> **Lưu ý:** Hiện UI đang chạy bằng **dữ liệu giả (mock)** — đúng như bản thiết kế gốc.
-> Sau Giai đoạn 4, dữ liệu sẽ được thay bằng API/backend thật (giao diện không đổi).
+Nút Dev Role Switcher đã được gỡ bỏ và thay bằng xác thực JWT + Google/Gmail thực tế tại `/login` và `/register` (trên màn hình `/login` có thẻ **Demo Accounts** để điền nhanh 1 chạm):
 
-## 4. Backend & Database *(sẽ có sau — đang xây dựng)*
-
-- `cd backend && npm install`
-- Khởi động database cục bộ, chạy `npm run dev` — chi tiết sẽ bổ sung.
-
-## 5. Sự cố thường gặp
-
-| Hiện tượng | Cách xử lý |
-|---|---|
-| `npm` báo lỗi chạy script trong PowerShell | Dùng `npm.cmd ...` hoặc xem mục 2 |
-| Trang trắng sau khi `npm run dev` | Xem tab Console của trình duyệt (F12), báo lại lỗi cho dev |
-| Đổi vai `Dev` nhưng giao diện không đổi | Bấm lại nút Dev, hoặc Ctrl+F5 tải lại trang |
+| Vai trò | Email | Mật khẩu | Ghi chú |
+|---|---|---|---|
+| **Admin** | `admin@cinevault.vn` | `123456` | Toàn quyền `/admin` (Dashboard, Content, Upload Movie, Pricing, Users, Transactions) |
+| **Premium User** | `premium@gmail.com` | `123456` | Gói Premium đang hoạt động, xem toàn bộ phim khóa, ví `120.000 VND` |
+| **Standard User** | `user@gmail.com` | `123456` | Ví `52.000 VND`, có sẵn phim đã mở khóa, lịch sử xem & danh sách yêu thích |
+| **Locked User** | `locked@gmail.com` | `123456` | Tài khoản bị khóa (dùng để kiểm thử chặn đăng nhập & mở khóa ở Admin Users) |

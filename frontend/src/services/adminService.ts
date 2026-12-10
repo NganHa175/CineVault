@@ -1,8 +1,32 @@
-import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
-import { MOCK_USERS } from "@/mocks/users";
-import { MOCK_PRICE_PRESETS, PREMIUM_PRICE } from "@/mocks/pricing";
-import { MOCK_TRANSACTIONS } from "@/mocks/wallet";
-import type { Movie, PricePreset, Series, User, WalletTransaction } from "@/types";
+import { apiClient } from "./apiClient";
+import type {
+  AccessMode,
+  Movie,
+  PricePreset,
+  PriceSource,
+  PublicationStatus,
+  Series,
+  User,
+  WalletTransaction,
+} from "@/types";
+
+export interface AdminTransaction extends WalletTransaction {
+  userName?: string;
+  userEmail?: string;
+}
+
+export interface DashboardData {
+  totalUsers: number;
+  premiumUsers: number;
+  totalMovies: number;
+  totalSeries: number;
+  totalEpisodes: number;
+  totalTransactions: number;
+  totalRevenue: number;
+  revenueData: { month: string; revenue: number }[];
+  topMovies: { title: string; unlocks: number }[];
+  recentTransactions: AdminTransaction[];
+}
 
 export interface ContentOverview {
   movies: Movie[];
@@ -10,26 +34,169 @@ export interface ContentOverview {
   totalEpisodes: number;
 }
 
-/** Du lieu cho trang Content Management. TODO.API: GET /admin/content */
+export async function getAdminDashboard(): Promise<DashboardData> {
+  const { data } = await apiClient.get<DashboardData>("/admin/dashboard");
+  return data;
+}
+
 export async function getContentOverview(): Promise<ContentOverview> {
-  const totalEpisodes = MOCK_SERIES.reduce(
-    (sum, s) => sum + s.seasons.reduce((epSum, season) => epSum + season.episodes.length, 0),
-    0
+  const { data } = await apiClient.get<ContentOverview>("/admin/content");
+  return data;
+}
+
+export async function createMovieApi(input: {
+  title: string;
+  originalTitle?: string;
+  overview: string;
+  posterUrl: string;
+  backdropUrl?: string;
+  playbackUrl?: string;
+  trailerUrl?: string;
+  genres: string[];
+  releaseYear: number;
+  runtimeMinutes: number;
+  director?: string;
+  cast?: string;
+  accessMode: AccessMode;
+  priceSource?: PriceSource;
+  customPrice?: number;
+  unlockDurationHours?: number;
+  publicationStatus: PublicationStatus;
+  isFeatured?: boolean;
+}): Promise<Movie> {
+  const { data } = await apiClient.post<{ movie: Movie }>(
+    "/admin/movies",
+    input,
   );
-  return { movies: MOCK_MOVIES, series: MOCK_SERIES, totalEpisodes };
+  return data.movie;
 }
 
-/** TODO.API: GET /admin/users */
+export async function updateMovieApi(
+  id: string,
+  input: {
+    publicationStatus?: PublicationStatus;
+    playbackUrl?: string;
+    trailerUrl?: string;
+    accessMode?: AccessMode;
+    priceSource?: PriceSource;
+    customPrice?: number;
+    unlockDurationHours?: number;
+    isFeatured?: boolean;
+  },
+): Promise<Movie> {
+  const { data } = await apiClient.patch<{ movie: Movie }>(
+    `/admin/movies/${id}`,
+    input,
+  );
+  return data.movie;
+}
+
+export async function updateSeriesApi(
+  id: string,
+  input: {
+    publicationStatus?: PublicationStatus;
+    defaultAccessMode?: AccessMode;
+  },
+): Promise<Series> {
+  const { data } = await apiClient.patch<{ series: Series }>(
+    `/admin/series/${id}`,
+    input,
+  );
+  return data.series;
+}
+
+export async function updateSeasonApi(
+  seasonId: string,
+  input: {
+    publicationStatus?: PublicationStatus;
+    defaultAccessMode: AccessMode;
+    defaultPriceSource?: PriceSource;
+    defaultCustomPrice?: number;
+    defaultUnlockDurationHours: number;
+    applyMode?: "future" | "inheriting" | "all";
+  },
+): Promise<void> {
+  await apiClient.patch(`/admin/seasons/${seasonId}`, input);
+}
+
+export async function updateEpisodeApi(
+  episodeId: string,
+  input: {
+    publicationStatus: PublicationStatus;
+    accessMode: AccessMode;
+    priceSource?: PriceSource;
+    customPrice?: number;
+    unlockDurationHours: number;
+  },
+): Promise<void> {
+  await apiClient.patch(`/admin/episodes/${episodeId}`, input);
+}
+
+export async function getPricingSettings(): Promise<{
+  presets: PricePreset[];
+  premiumPrice: number;
+}> {
+  const { data } = await apiClient.get<{
+    presets: PricePreset[];
+    premiumPrice: number;
+  }>("/admin/pricing");
+  return data;
+}
+
+export async function createPricePresetApi(input: {
+  name: string;
+  amount: number;
+}): Promise<PricePreset> {
+  const { data } = await apiClient.post<{ preset: PricePreset }>(
+    "/admin/pricing/presets",
+    input,
+  );
+  return data.preset;
+}
+
+export async function updatePricePresetApi(
+  id: string,
+  input: { name: string; amount: number },
+): Promise<PricePreset> {
+  const { data } = await apiClient.patch<{ preset: PricePreset }>(
+    `/admin/pricing/presets/${id}`,
+    input,
+  );
+  return data.preset;
+}
+
+export async function deletePricePresetApi(id: string): Promise<void> {
+  await apiClient.delete(`/admin/pricing/presets/${id}`);
+}
+
 export async function getAllUsers(): Promise<User[]> {
-  return MOCK_USERS;
+  const { data } = await apiClient.get<{ users: User[] }>("/admin/users");
+  return data.users;
 }
 
-/** TODO.API: GET /admin/transactions */
-export async function getAllTransactions(): Promise<WalletTransaction[]> {
-  return MOCK_TRANSACTIONS;
+export async function updateUserStatusApi(
+  userId: string,
+  accountStatus: "ACTIVE" | "LOCKED",
+): Promise<void> {
+  await apiClient.patch(`/admin/users/${userId}/status`, { accountStatus });
 }
 
-/** Preset gia mac dinh + gia Premium. TODO.API: GET /admin/pricing */
-export async function getPricingSettings(): Promise<{ presets: PricePreset[]; premiumPrice: number }> {
-  return { presets: MOCK_PRICE_PRESETS, premiumPrice: PREMIUM_PRICE };
+export async function getAllTransactions(): Promise<AdminTransaction[]> {
+  const { data } = await apiClient.get<{ transactions: AdminTransaction[] }>(
+    "/admin/transactions",
+  );
+  return data.transactions;
+}
+
+export async function adjustUserWalletApi(input: {
+  userId: string;
+  direction: "increase" | "decrease";
+  amount: number;
+  reason: string;
+}): Promise<AdminTransaction> {
+  const { data } = await apiClient.post<{ transaction: AdminTransaction }>(
+    "/admin/transactions/adjust",
+    input,
+  );
+  return data.transaction;
 }
