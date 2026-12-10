@@ -1,24 +1,52 @@
-import { ALL_GENRES, MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
-import type { Movie, Series } from "@/types";
+import { apiClient } from "./apiClient";
+import type { Episode, Movie, Season, Series } from "@/types";
 
-/** Lay danh sach phim da xuat ban. TODO.API: GET /movies */
-export async function getPublishedMovies(): Promise<Movie[]> {
-  return MOCK_MOVIES.filter((m) => m.publicationStatus === "PUBLISHED");
+export interface EpisodeWatchDetail {
+  episode: Episode;
+  season: Season;
+  series: Series;
+  nextEpisode?: Episode;
+}
+
+export async function getPublishedMovies(params?: {
+  q?: string;
+  genre?: string;
+  sort?: string;
+  featured?: boolean;
+  limit?: number;
+}): Promise<Movie[]> {
+  const { data } = await apiClient.get<{ movies: Movie[] }>("/movies", {
+    params: { limit: 100, ...params },
+  });
+  return data.movies;
 }
 
 export async function getMovieById(id: string): Promise<Movie | null> {
-  return MOCK_MOVIES.find((m) => m.id === id) ?? null;
+  const { data } = await apiClient.get<{ movie: Movie }>(`/movies/${id}`);
+  return data.movie;
 }
 
-/** TODO.API: GET /series */
-export async function getPublishedSeries(): Promise<Series[]> {
-  return MOCK_SERIES.filter((s) => s.publicationStatus === "PUBLISHED");
+export async function getPublishedSeries(params?: {
+  q?: string;
+  genre?: string;
+  limit?: number;
+}): Promise<Series[]> {
+  const { data } = await apiClient.get<{ series: Series[] }>("/series", {
+    params: { limit: 100, ...params },
+  });
+  return data.series;
 }
 
 export async function getSeriesById(id: string): Promise<Series | null> {
-  return MOCK_SERIES.find((s) => s.id === id) ?? null;
+  const { data } = await apiClient.get<{ series: Series }>(`/series/${id}`);
+  return data.series;
 }
 
-export async function getAllGenres(): Promise<string[]> {
-  return ALL_GENRES;
+export async function getEpisodeWatchDetail(
+  episodeId: string,
+): Promise<EpisodeWatchDetail> {
+  const { data } = await apiClient.get<EpisodeWatchDetail>(
+    `/series/episodes/${episodeId}`,
+  );
+  return data;
 }

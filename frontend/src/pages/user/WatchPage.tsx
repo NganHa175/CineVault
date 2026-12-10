@@ -34,13 +34,24 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import UnlockModal from "@/features/movies/UnlockModal";
 import { useAuth } from "@/hooks/useAuth";
 import { formatVND } from "@/lib/format";
-import { MOCK_FAVORITES, MOCK_WATCH_HISTORY } from "@/mocks/collections";
-import { MOCK_MOVIES, MOCK_SERIES } from "@/mocks/movies";
+import { getErrorMessage } from "@/services/apiClient";
+import {
+  getFavorites,
+  getWatchHistory,
+  saveWatchProgressApi,
+  toggleFavoriteApi,
+} from "@/services/collectionService";
+import {
+  getEpisodeWatchDetail,
+  getMovieById,
+  getPublishedMovies,
+} from "@/services/movieService";
 import type { Episode, Movie, Season, Series } from "@/types";
 
 interface ResolvedContent {
@@ -56,6 +67,7 @@ interface ResolvedContent {
   unlockDurationHours: number;
   backHref: string;
   favoriteTargetId: string;
+  favoriteTargetType: "MOVIE" | "SERIES";
   voteAverage: number;
   director: string;
   movie?: Movie;
@@ -74,77 +86,6 @@ const SUBTITLE_OPTIONS: { value: SubtitleOption; label: string }[] = [
   { value: "EN", label: "English" },
   { value: "VI", label: "Tiếng Việt" },
 ];
-
-function findContent(
-  movieId?: string,
-  episodeId?: string,
-): ResolvedContent | null {
-  if (movieId) {
-    const movie = MOCK_MOVIES.find((candidate) => candidate.id === movieId);
-    if (!movie) return null;
-
-    return {
-      item: movie,
-      contentType: "MOVIE",
-      title: movie.title,
-      eyebrow: `${movie.releaseYear} · ${movie.genres.join(" · ")}`,
-      overview: movie.overview,
-      image: movie.backdropUrl ?? movie.posterUrl,
-      durationMinutes: movie.runtimeMinutes,
-      accessMode: movie.accessMode,
-      resolvedPrice: movie.resolvedPrice,
-      unlockDurationHours: movie.unlockDurationHours,
-      backHref: `/movie/${movie.id}`,
-      favoriteTargetId: movie.id,
-      voteAverage: movie.voteAverage,
-      director: movie.director,
-      movie,
-    };
-  }
-
-  if (episodeId) {
-    for (const series of MOCK_SERIES) {
-      const publishedEpisodes = series.seasons.flatMap((s) =>
-        s.episodes.filter((ep) => ep.publicationStatus === "PUBLISHED"),
-      );
-
-      for (const season of series.seasons) {
-        const episode = season.episodes.find(
-          (candidate) => candidate.id === episodeId,
-        );
-        if (!episode) continue;
-
-        const currentIndex = publishedEpisodes.findIndex(
-          (ep) => ep.id === episode.id,
-        );
-        const nextEpisode =
-          currentIndex >= 0 ? publishedEpisodes[currentIndex + 1] : undefined;
-
-        return {
-          item: episode,
-          contentType: "EPISODE",
-          title: episode.title,
-          eyebrow: `${series.title} · S${season.seasonNumber} E${episode.episodeNumber}`,
-          overview: episode.overview,
-          image: episode.thumbnailUrl ?? series.backdropUrl ?? series.posterUrl,
-          durationMinutes: episode.durationMinutes,
-          accessMode: episode.accessMode,
-          resolvedPrice: episode.resolvedPrice,
-          unlockDurationHours: episode.unlockDurationHours,
-          backHref: `/series/${series.id}`,
-          favoriteTargetId: series.id,
-          voteAverage: series.voteAverage,
-          director: series.director,
-          series,
-          season,
-          nextEpisode,
-        };
-      }
-    }
-  }
-
-  return null;
-}
 
 function formatTime(seconds: number) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
@@ -193,9 +134,18 @@ function PlayerIconButton({
   );
 }
 
-function WatchPageContent({ content }: { content: ResolvedContent }) {
+function WatchPageContent({
+  content,
+  initialProgress,
+  relatedMovies,
+}: {
+  content: ResolvedContent;
+  initialProgress: number;
+  relatedMovies: Movie[];
+}) {
   const { canWatch, currentUser, getAccess, hasPremium, isAuthenticated } =
     useAuth();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const playerRef = useRef<HTMLDivElement>(null);
 
@@ -204,22 +154,10 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(75);
-  const [progress, setProgress] = useState(() => {
-    if (!currentUser) return 0;
-    const saved = MOCK_WATCH_HISTORY.find(
-      (h) => h.userId === currentUser.id && h.contentId === content.item.id,
-    );
-    if (!saved || saved.progressSeconds >= totalSeconds) return 0;
-    return saved.progressSeconds;
-  });
+  const [progress, setProgress] = useState(() =>
+    initialProgress < totalSeconds ? initialProgress : 0,
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [favorited, setFavorited] = useState(() => {
-    if (!currentUser) return false;
-    return MOCK_FAVORITES.some(
-      (f) =>
-        f.userId === currentUser.id && f.contentId === content.favoriteTargetId,
-    );
-  });
   const [autoplay, setAutoplay] = useState(true);
   const [unlockOpen, setUnlockOpen] = useState(false);
   const [subtitle, setSubtitle] = useState<SubtitleOption>("VI");
@@ -227,6 +165,60 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
   const [activeMenu, setActiveMenu] = useState<"subtitles" | "settings" | null>(
     null,
+  );
+
+  const progressRef = useRef(progress);
+  useEffect(() => {
+    progressRef.current = progress;
+  }, [progress]);
+
+  const { data: favorites = [] } = useQuery({
+    queryKey: ["collections", "favorites", currentUser?.id],
+    queryFn: getFavorites,
+    enabled: isAuthenticated,
+  });
+
+  const favorited = favorites.some(
+    (f) =>
+      f.contentType === content.favoriteTargetType &&
+      f.contentId === content.favoriteTargetId,
+  );
+
+  const favoriteMutation = useMutation({
+    mutationFn: () =>
+      toggleFavoriteApi(content.favoriteTargetType, content.favoriteTargetId),
+    onSuccess: (res) => {
+      toast.success(
+        res.favorited ? "Added to favorites" : "Removed from favorites",
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["collections", "favorites"],
+      });
+    },
+    onError: (err) => toast.error(getErrorMessage(err)),
+  });
+
+  const persistProgress = useCallback(
+    (seconds: number) => {
+      if (!isAuthenticated || totalSeconds <= 0 || seconds <= 0) return;
+      void saveWatchProgressApi({
+        contentType: content.contentType,
+        contentId: content.item.id,
+        progressSeconds: seconds,
+        totalSeconds,
+      }).then(() => {
+        void queryClient.invalidateQueries({
+          queryKey: ["collections", "history"],
+        });
+      });
+    },
+    [
+      content.contentType,
+      content.item.id,
+      isAuthenticated,
+      queryClient,
+      totalSeconds,
+    ],
   );
 
   const access = getAccess(content.item.id);
@@ -238,11 +230,13 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
 
   const seekBy = useCallback(
     (amount: number) => {
-      setProgress((current) =>
-        Math.min(totalSeconds, Math.max(0, current + amount)),
-      );
+      setProgress((current) => {
+        const next = Math.min(totalSeconds, Math.max(0, current + amount));
+        persistProgress(next);
+        return next;
+      });
     },
-    [totalSeconds],
+    [persistProgress, totalSeconds],
   );
 
   const toggleFullscreen = useCallback(async () => {
@@ -258,14 +252,19 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
     }
   }, []);
 
-  // Simulated playback timer respecting playback speed & autoplay next episode
+  // Playback timer + periodic progress persistence to PostgreSQL
   useEffect(() => {
     if (!isPlaying || !watchable || totalSeconds === 0) return;
 
     const intervalMs = Math.max(200, Math.round(1000 / playbackSpeed));
     const timer = window.setInterval(() => {
       setProgress((current) => {
-        if (current + 1 >= totalSeconds) {
+        const next = current + 1;
+        if (next % 10 === 0) {
+          persistProgress(next);
+        }
+        if (next >= totalSeconds) {
+          persistProgress(totalSeconds);
           setIsPlaying(false);
           if (autoplay && content.nextEpisode) {
             toast.info(`Up next: ${content.nextEpisode.title}`);
@@ -273,7 +272,7 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
           }
           return totalSeconds;
         }
-        return current + 1;
+        return next;
       });
     }, intervalMs);
 
@@ -283,10 +282,20 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
     content.nextEpisode,
     isPlaying,
     navigate,
+    persistProgress,
     playbackSpeed,
     totalSeconds,
     watchable,
   ]);
+
+  // Save latest progress when leaving the watch page
+  useEffect(() => {
+    return () => {
+      if (progressRef.current > 0) {
+        persistProgress(progressRef.current);
+      }
+    };
+  }, [persistProgress]);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -297,7 +306,6 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
       document.removeEventListener("fullscreenchange", syncFullscreen);
   }, []);
 
-  // Keyboard shortcuts for player ergonomics
   useEffect(() => {
     if (!watchable) return;
 
@@ -317,7 +325,10 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
         case " ":
         case "k":
           event.preventDefault();
-          setIsPlaying((playing) => !playing);
+          setIsPlaying((playing) => {
+            if (playing) persistProgress(progressRef.current);
+            return !playing;
+          });
           break;
         case "arrowleft":
         case "j":
@@ -345,7 +356,7 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [seekBy, toggleFullscreen, watchable]);
+  }, [persistProgress, seekBy, toggleFullscreen, watchable]);
 
   const queue = useMemo(() => {
     if (content.contentType === "EPISODE" && content.season) {
@@ -354,13 +365,14 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
       );
     }
     if (!content.movie) return [];
-    return MOCK_MOVIES.filter(
-      (movie) =>
-        movie.id !== content.movie?.id &&
-        movie.publicationStatus === "PUBLISHED" &&
-        movie.genres.some((genre) => content.movie?.genres.includes(genre)),
-    ).slice(0, 6);
-  }, [content]);
+    return relatedMovies
+      .filter(
+        (movie) =>
+          movie.id !== content.movie?.id &&
+          movie.genres.some((genre) => content.movie?.genres.includes(genre)),
+      )
+      .slice(0, 6);
+  }, [content, relatedMovies]);
 
   const durationLabel = formatDurationHours(content.unlockDurationHours);
   const progressPercent =
@@ -382,6 +394,13 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
       return;
     }
     setUnlockOpen(true);
+  }
+
+  function togglePlay() {
+    setIsPlaying((playing) => {
+      if (playing) persistProgress(progress);
+      return !playing;
+    });
   }
 
   const activeEpisode =
@@ -463,7 +482,7 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                     aria-label={isPlaying ? "Pause" : "Play"}
                     onClick={(event) => {
                       event.stopPropagation();
-                      setIsPlaying((playing) => !playing);
+                      togglePlay();
                     }}
                     className={`absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white shadow-2xl backdrop-blur-md transition-all hover:scale-105 hover:bg-primary ${
                       isPlaying
@@ -511,9 +530,11 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                           min={0}
                           max={totalSeconds}
                           value={progress}
-                          onChange={(event) =>
-                            setProgress(Number(event.target.value))
-                          }
+                          onChange={(event) => {
+                            const next = Number(event.target.value);
+                            setProgress(next);
+                            persistProgress(next);
+                          }}
                           className="relative z-10 h-2 w-full cursor-pointer appearance-none bg-transparent accent-primary"
                         />
                       </div>
@@ -526,7 +547,7 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                       <div className="flex items-center gap-0.5 md:gap-1">
                         <PlayerIconButton
                           label={isPlaying ? "Pause (Space)" : "Play (Space)"}
-                          onClick={() => setIsPlaying((playing) => !playing)}
+                          onClick={togglePlay}
                         >
                           {isPlaying ? (
                             <Pause className="h-5 w-5 fill-current" />
@@ -588,7 +609,6 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                       </div>
 
                       <div className="relative flex items-center gap-0.5 md:gap-1">
-                        {/* Subtitles popover */}
                         {activeMenu === "subtitles" && (
                           <div className="absolute bottom-12 right-12 z-20 w-44 rounded-xl border border-white/15 bg-black/90 p-2 shadow-2xl backdrop-blur-md">
                             <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-white/45">
@@ -613,7 +633,6 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                           </div>
                         )}
 
-                        {/* Settings popover */}
                         {activeMenu === "settings" && (
                           <div className="absolute bottom-12 right-4 z-20 w-56 rounded-xl border border-white/15 bg-black/90 p-3 shadow-2xl backdrop-blur-md">
                             <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/45">
@@ -767,7 +786,7 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                   const active = isEpisode && item.id === activeEpisode?.id;
                   const href = isEpisode
                     ? `/watch/episode/${item.id}`
-                    : `/movie/${item.id}`;
+                    : `/watch/movie/${item.id}`;
                   const thumbnail = isEpisode
                     ? (item.thumbnailUrl ?? content.image)
                     : (item.backdropUrl ?? item.posterUrl);
@@ -830,7 +849,9 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
                         </p>
                         <p className="mt-1 text-[11px] text-white/35">
                           {itemDuration} min
-                          {itemLocked ? ` · ${formatVND(item.resolvedPrice)}` : ""}
+                          {itemLocked
+                            ? ` · ${formatVND(item.resolvedPrice)}`
+                            : ""}
                         </p>
                       </div>
                     </Link>
@@ -904,15 +925,8 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
               <div className="flex flex-shrink-0 items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    const nextSaved = !favorited;
-                    setFavorited(nextSaved);
-                    toast.success(
-                      nextSaved
-                        ? "Added to favorites"
-                        : "Removed from favorites",
-                    );
-                  }}
+                  disabled={favoriteMutation.isPending}
+                  onClick={() => favoriteMutation.mutate()}
                   className={`flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors ${
                     favorited
                       ? "border-primary/30 bg-primary/10 text-primary"
@@ -1018,12 +1032,97 @@ function WatchPageContent({ content }: { content: ResolvedContent }) {
 
 export default function WatchPage() {
   const { movieId, episodeId } = useParams();
+  const { currentUser, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  const content = useMemo(
-    () => findContent(movieId, episodeId),
-    [movieId, episodeId],
-  );
+  const movieQuery = useQuery({
+    queryKey: ["movies", "detail", movieId],
+    queryFn: () => getMovieById(movieId!),
+    enabled: Boolean(movieId),
+    retry: false,
+  });
+
+  const episodeQuery = useQuery({
+    queryKey: ["series", "episode-watch", episodeId],
+    queryFn: () => getEpisodeWatchDetail(episodeId!),
+    enabled: Boolean(episodeId),
+    retry: false,
+  });
+
+  const relatedMoviesQuery = useQuery({
+    queryKey: ["movies", "published"],
+    queryFn: () => getPublishedMovies(),
+    enabled: Boolean(movieId),
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ["collections", "history", currentUser?.id],
+    queryFn: getWatchHistory,
+    enabled: isAuthenticated,
+  });
+
+  const isLoading =
+    (Boolean(movieId) && movieQuery.isLoading) ||
+    (Boolean(episodeId) && episodeQuery.isLoading) ||
+    (isAuthenticated && historyQuery.isLoading);
+
+  const content = useMemo<ResolvedContent | null>(() => {
+    if (movieId && movieQuery.data) {
+      const movie = movieQuery.data;
+      return {
+        item: movie,
+        contentType: "MOVIE",
+        title: movie.title,
+        eyebrow: `${movie.releaseYear} · ${movie.genres.join(" · ")}`,
+        overview: movie.overview,
+        image: movie.backdropUrl ?? movie.posterUrl,
+        durationMinutes: movie.runtimeMinutes,
+        accessMode: movie.accessMode,
+        resolvedPrice: movie.resolvedPrice,
+        unlockDurationHours: movie.unlockDurationHours,
+        backHref: `/movie/${movie.id}`,
+        favoriteTargetId: movie.id,
+        favoriteTargetType: "MOVIE",
+        voteAverage: movie.voteAverage,
+        director: movie.director,
+        movie,
+      };
+    }
+
+    if (episodeId && episodeQuery.data) {
+      const { episode, season, series, nextEpisode } = episodeQuery.data;
+      return {
+        item: episode,
+        contentType: "EPISODE",
+        title: episode.title,
+        eyebrow: `${series.title} · S${season.seasonNumber} E${episode.episodeNumber}`,
+        overview: episode.overview,
+        image: episode.thumbnailUrl ?? series.backdropUrl ?? series.posterUrl,
+        durationMinutes: episode.durationMinutes,
+        accessMode: episode.accessMode,
+        resolvedPrice: episode.resolvedPrice,
+        unlockDurationHours: episode.unlockDurationHours,
+        backHref: `/series/${series.id}`,
+        favoriteTargetId: series.id,
+        favoriteTargetType: "SERIES",
+        voteAverage: series.voteAverage,
+        director: series.director,
+        series,
+        season,
+        nextEpisode,
+      };
+    }
+
+    return null;
+  }, [episodeId, episodeQuery.data, movieId, movieQuery.data]);
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center text-sm text-muted-foreground">
+        Loading player...
+      </div>
+    );
+  }
 
   if (!content || content.item.publicationStatus !== "PUBLISHED") {
     return (
@@ -1042,5 +1141,17 @@ export default function WatchPage() {
     );
   }
 
-  return <WatchPageContent key={content.item.id} content={content} />;
+  const savedEntry = historyQuery.data?.find(
+    (h) => h.contentId === content.item.id,
+  );
+  const initialProgress = savedEntry?.progressSeconds ?? 0;
+
+  return (
+    <WatchPageContent
+      key={content.item.id}
+      content={content}
+      initialProgress={initialProgress}
+      relatedMovies={relatedMoviesQuery.data ?? []}
+    />
+  );
 }
