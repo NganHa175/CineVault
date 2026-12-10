@@ -6,6 +6,7 @@ import walletRoutes from "./wallet.routes";
 import purchasesRoutes from "./purchases.routes";
 import premiumRoutes from "./premium.routes";
 import collectionsRoutes from "./collections.routes";
+import adminRoutes from "./admin.routes";
 
 export const apiRouter = Router();
 
@@ -16,3 +17,4 @@ apiRouter.use("/wallet", walletRoutes);
 apiRouter.use("/purchases", purchasesRoutes);
 apiRouter.use("/premium", premiumRoutes);
 apiRouter.use("/collections", collectionsRoutes);
+apiRouter.use("/admin", adminRoutes);

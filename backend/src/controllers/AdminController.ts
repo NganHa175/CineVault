@@ -1,0 +1,178 @@
+import type { Request, Response } from "express";
+import { z } from "zod";
+import { AdminService } from "../services/AdminService";
+import { parse } from "../utils/validate";
+
+const priceSourceEnum = z.enum(["PRESET_1", "PRESET_2", "CUSTOM"]);
+
+const createMovieSchema = z.object({
+  title: z.string().trim().min(1, "Movie title is required"),
+  originalTitle: z.string().trim().optional(),
+  overview: z.string().trim().min(1, "Overview is required"),
+  posterUrl: z.string().trim().min(1, "Poster is required"),
+  backdropUrl: z.string().trim().optional(),
+  playbackUrl: z.string().trim().optional(),
+  trailerUrl: z.string().trim().optional(),
+  genres: z.array(z.string().trim().min(1)).min(1, "Select at least one genre"),
+  releaseYear: z.number().int().min(1888).max(2100),
+  runtimeMinutes: z.number().int().min(1),
+  director: z.string().trim().optional(),
+  cast: z.string().trim().optional(),
+  accessMode: z.enum(["FREE", "LOCKED"]),
+  priceSource: priceSourceEnum.optional(),
+  customPrice: z.number().min(0).optional(),
+  unlockDurationHours: z.number().int().min(1).optional(),
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]),
+  isFeatured: z.boolean().optional(),
+});
+
+const updateMovieSchema = z.object({
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]).optional(),
+  playbackUrl: z.string().optional(),
+  trailerUrl: z.string().optional(),
+  accessMode: z.enum(["FREE", "LOCKED"]).optional(),
+  priceSource: priceSourceEnum.optional(),
+  customPrice: z.number().min(0).optional(),
+  unlockDurationHours: z.number().int().min(1).optional(),
+  isFeatured: z.boolean().optional(),
+});
+
+const updateSeriesSchema = z.object({
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]).optional(),
+  defaultAccessMode: z.enum(["FREE", "LOCKED"]).optional(),
+});
+
+const updateSeasonSchema = z.object({
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]).optional(),
+  defaultAccessMode: z.enum(["FREE", "LOCKED"]),
+  defaultPriceSource: priceSourceEnum.optional(),
+  defaultCustomPrice: z.number().min(0).optional(),
+  defaultUnlockDurationHours: z.number().int().min(1),
+  applyMode: z.enum(["future", "inheriting", "all"]).optional(),
+});
+
+const updateEpisodeSchema = z.object({
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]),
+  accessMode: z.enum(["FREE", "LOCKED"]),
+  priceSource: priceSourceEnum.optional(),
+  customPrice: z.number().min(0).optional(),
+  unlockDurationHours: z.number().int().min(1),
+});
+
+const presetSchema = z.object({
+  name: z.string().trim().min(1, "Preset name is required").max(60),
+  amount: z.number().int().min(1000, "Amount must be at least 1,000 VND"),
+});
+
+const userStatusSchema = z.object({
+  accountStatus: z.enum(["ACTIVE", "LOCKED"]),
+});
+
+const adjustWalletSchema = z.object({
+  userId: z.string().trim().min(1),
+  direction: z.enum(["increase", "decrease"]),
+  amount: z.number().int().min(1000, "Amount must be at least 1,000 VND"),
+  reason: z.string().trim().min(2, "Reason is required").max(300),
+});
+
+export const AdminController = {
+  async dashboard(_req: Request, res: Response) {
+    const result = await AdminService.dashboard();
+    res.json(result);
+  },
+
+  async listContent(_req: Request, res: Response) {
+    const result = await AdminService.listContent();
+    res.json(result);
+  },
+
+  async createMovie(req: Request, res: Response) {
+    const data = parse(createMovieSchema, req.body);
+    const movie = await AdminService.createMovie(data);
+    res.status(201).json({ message: "Movie uploaded", movie });
+  },
+
+  async updateMovie(req: Request, res: Response) {
+    const data = parse(updateMovieSchema, req.body);
+    const movie = await AdminService.updateMovie(
+      req.params.id as string,
+      data,
+    );
+    res.json({ message: "Movie updated", movie });
+  },
+
+  async updateSeries(req: Request, res: Response) {
+    const data = parse(updateSeriesSchema, req.body);
+    const series = await AdminService.updateSeries(
+      req.params.id as string,
+      data,
+    );
+    res.json({ message: "Series updated", series });
+  },
+
+  async updateSeason(req: Request, res: Response) {
+    const data = parse(updateSeasonSchema, req.body);
+    await AdminService.updateSeason(req.params.id as string, data);
+    res.json({ message: "Season settings updated" });
+  },
+
+  async updateEpisode(req: Request, res: Response) {
+    const data = parse(updateEpisodeSchema, req.body);
+    await AdminService.updateEpisode(req.params.id as string, data);
+    res.json({ message: "Episode updated" });
+  },
+
+  async getPricing(_req: Request, res: Response) {
+    const result = await AdminService.getPricing();
+    res.json(result);
+  },
+
+  async createPreset(req: Request, res: Response) {
+    const data = parse(presetSchema, req.body);
+    const preset = await AdminService.createPricePreset(data);
+    res.status(201).json({ message: "Preset created", preset });
+  },
+
+  async updatePreset(req: Request, res: Response) {
+    const data = parse(presetSchema, req.body);
+    const preset = await AdminService.updatePricePreset(
+      req.params.id as string,
+      data,
+    );
+    res.json({ message: "Preset updated", preset });
+  },
+
+  async deletePreset(req: Request, res: Response) {
+    await AdminService.deletePricePreset(req.params.id as string);
+    res.json({ message: "Preset deleted" });
+  },
+
+  async listUsers(_req: Request, res: Response) {
+    const result = await AdminService.listUsers();
+    res.json(result);
+  },
+
+  async updateUserStatus(req: Request, res: Response) {
+    const data = parse(userStatusSchema, req.body);
+    await AdminService.updateUserStatus(
+      req.user!.userId,
+      req.params.id as string,
+      data.accountStatus,
+    );
+    res.json({ message: "User status updated" });
+  },
+
+  async listTransactions(_req: Request, res: Response) {
+    const result = await AdminService.listTransactions();
+    res.json(result);
+  },
+
+  async adjustWallet(req: Request, res: Response) {
+    const data = parse(adjustWalletSchema, req.body);
+    const transaction = await AdminService.adjustWallet(
+      req.user!.userId,
+      data,
+    );
+    res.status(201).json({ message: "Wallet adjusted", transaction });
+  },
+};
