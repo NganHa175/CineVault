@@ -50,8 +50,11 @@ import {
 import {
   getEpisodeWatchDetail,
   getMovieById,
-  getPublishedMovies,
 } from "@/services/movieService";
+import {
+  getSimilarMovies,
+  type SimilarMovieItem,
+} from "@/services/recommendationService";
 import type { Episode, Movie, Season, Series } from "@/types";
 
 interface ResolvedContent {
@@ -137,11 +140,11 @@ function PlayerIconButton({
 function WatchPageContent({
   content,
   initialProgress,
-  relatedMovies,
+  similarMovies,
 }: {
   content: ResolvedContent;
   initialProgress: number;
-  relatedMovies: Movie[];
+  similarMovies: SimilarMovieItem[];
 }) {
   const { canWatch, currentUser, getAccess, hasPremium, isAuthenticated } =
     useAuth();
@@ -364,15 +367,13 @@ function WatchPageContent({
         (ep) => ep.publicationStatus === "PUBLISHED",
       );
     }
-    if (!content.movie) return [];
-    return relatedMovies
-      .filter(
-        (movie) =>
-          movie.id !== content.movie?.id &&
-          movie.genres.some((genre) => content.movie?.genres.includes(genre)),
-      )
-      .slice(0, 6);
-  }, [content, relatedMovies]);
+    return similarMovies.map((item) => item.movie);
+  }, [content, similarMovies]);
+
+  const similarityByMovieId = useMemo(
+    () => new Map(similarMovies.map((item) => [item.movie.id, item])),
+    [similarMovies],
+  );
 
   const durationLabel = formatDurationHours(content.unlockDurationHours);
   const progressPercent =
@@ -849,6 +850,9 @@ function WatchPageContent({
                         </p>
                         <p className="mt-1 text-[11px] text-white/35">
                           {itemDuration} min
+                          {!isEpisode && similarityByMovieId.has(item.id)
+                            ? ` · ${similarityByMovieId.get(item.id)!.similarityScore}% match`
+                            : ""}
                           {itemLocked
                             ? ` · ${formatVND(item.resolvedPrice)}`
                             : ""}
@@ -1049,9 +1053,9 @@ export default function WatchPage() {
     retry: false,
   });
 
-  const relatedMoviesQuery = useQuery({
-    queryKey: ["movies", "published"],
-    queryFn: () => getPublishedMovies(),
+  const similarMoviesQuery = useQuery({
+    queryKey: ["movies", "similar", movieId],
+    queryFn: () => getSimilarMovies(movieId!, 6),
     enabled: Boolean(movieId),
   });
 
@@ -1151,7 +1155,7 @@ export default function WatchPage() {
       key={content.item.id}
       content={content}
       initialProgress={initialProgress}
-      relatedMovies={relatedMoviesQuery.data ?? []}
+      similarMovies={similarMoviesQuery.data ?? []}
     />
   );
 }

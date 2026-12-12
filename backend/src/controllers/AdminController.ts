@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { AdminService } from "../services/AdminService";
+import { RecommendationService } from "../services/RecommendationService";
 import { parse } from "../utils/validate";
 
 const priceSourceEnum = z.enum(["PRESET_1", "PRESET_2", "CUSTOM"]);
@@ -68,6 +69,15 @@ const userStatusSchema = z.object({
   accountStatus: z.enum(["ACTIVE", "LOCKED"]),
 });
 
+const predictMovieSchema = z.object({
+  title: z.string().trim().min(1, "Enter a movie title to predict"),
+  overview: z.string().trim().min(1, "Enter an overview to predict"),
+  genres: z.array(z.string().trim().min(1)).min(1, "Select at least one genre"),
+  director: z.string().trim().optional(),
+  cast: z.string().trim().optional(),
+  keywords: z.array(z.string().trim().min(1)).optional(),
+});
+
 const adjustWalletSchema = z.object({
   userId: z.string().trim().min(1),
   direction: z.enum(["increase", "decrease"]),
@@ -90,6 +100,12 @@ export const AdminController = {
     const data = parse(createMovieSchema, req.body);
     const movie = await AdminService.createMovie(data);
     res.status(201).json({ message: "Movie uploaded", movie });
+  },
+
+  async predictMovie(req: Request, res: Response) {
+    const data = parse(predictMovieSchema, req.body);
+    const prediction = await RecommendationService.predictUpcomingMovie(data);
+    res.json(prediction);
   },
 
   async updateMovie(req: Request, res: Response) {

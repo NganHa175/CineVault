@@ -55,7 +55,7 @@ export default function HomePage() {
 
   const { data: recommended = [] } = useQuery({
     queryKey: ["movies", "recommendations", currentUser?.id],
-    queryFn: getRecommendedMovies,
+    queryFn: () => getRecommendedMovies(10),
     enabled: isAuthenticated,
   });
 
@@ -146,17 +146,29 @@ export default function HomePage() {
           <section className="py-8">
             <HorizontalScroll
               title="Recommended for You"
-              subtitle="Based on your watch history and favorites"
+              subtitle="Content-based matches from your watch history and favorites"
             >
-              {recommended.map((m) => (
-                <MovieCard
-                  key={m.id}
-                  item={m}
-                  type="movie"
-                  onUnlock={(item) =>
-                    setUnlockTarget({ movie: item as Movie, type: "movie" })
-                  }
-                />
+              {recommended.map((rec) => (
+                <div
+                  key={rec.movie.id}
+                  className="flex-shrink-0"
+                  style={{ width: "clamp(130px, 18vw, 180px)" }}
+                >
+                  <MovieCard
+                    item={rec.movie}
+                    type="movie"
+                    className="w-full"
+                    onUnlock={(item) =>
+                      setUnlockTarget({ movie: item as Movie, type: "movie" })
+                    }
+                  />
+                  <p
+                    className="mt-1 truncate px-0.5 text-[11px] text-emerald-400"
+                    title={rec.reason}
+                  >
+                    {rec.matchScore}% match · {rec.reason}
+                  </p>
+                </div>
               ))}
             </HorizontalScroll>
           </section>

@@ -6,6 +6,7 @@ const router = Router();
 
 router.get("/", optionalAuth, MovieController.list);
 router.get("/recommendations", requireAuth, MovieController.recommendations);
+router.get("/:id/similar", optionalAuth, MovieController.similar);
 router.get("/:id", optionalAuth, MovieController.detail);
 
 export default router;

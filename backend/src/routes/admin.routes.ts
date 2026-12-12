@@ -10,6 +10,7 @@ router.use(requireAuth, requireAdmin);
 router.get("/dashboard", AdminController.dashboard);
 router.get("/content", AdminController.listContent);
 router.post("/movies", AdminController.createMovie);
+router.post("/movies/predict", AdminController.predictMovie);
 router.patch("/movies/:id", AdminController.updateMovie);
 router.patch("/series/:id", AdminController.updateSeries);
 router.patch("/seasons/:id", AdminController.updateSeason);

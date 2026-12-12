@@ -23,7 +23,8 @@ import { HorizontalScroll } from "@/features/movies/HorizontalScroll";
 import { useAuth } from "@/hooks/useAuth";
 import { getErrorMessage } from "@/services/apiClient";
 import { getFavorites, toggleFavoriteApi } from "@/services/collectionService";
-import { getMovieById, getPublishedMovies } from "@/services/movieService";
+import { getMovieById } from "@/services/movieService";
+import { getSimilarMovies } from "@/services/recommendationService";
 import type { Movie } from "@/types";
 
 export default function MovieDetailPage() {
@@ -42,9 +43,10 @@ export default function MovieDetailPage() {
     retry: false,
   });
 
-  const { data: allMovies = [] } = useQuery({
-    queryKey: ["movies", "published"],
-    queryFn: () => getPublishedMovies(),
+  const { data: similar = [] } = useQuery({
+    queryKey: ["movies", "similar", movieId],
+    queryFn: () => getSimilarMovies(movieId!, 8),
+    enabled: Boolean(movieId),
   });
 
   const { data: favorites = [] } = useQuery({
@@ -97,13 +99,6 @@ export default function MovieDetailPage() {
     contentId: movie.id,
   });
   const isLocked = movie.accessMode === "LOCKED" && !hasPremium && !access;
-
-  const similar = allMovies
-    .filter(
-      (m) =>
-        m.id !== movie.id && m.genres.some((g) => movie.genres.includes(g)),
-    )
-    .slice(0, 8);
 
   function handleWatch() {
     if (!movie) return;
@@ -317,17 +312,34 @@ export default function MovieDetailPage() {
           </section>
         )}
 
-        {/* Similar */}
+        {/* Similar (Content-Based KNN) */}
         {similar.length > 0 && (
           <section className="mt-12">
-            <HorizontalScroll title="Similar Movies">
-              {similar.map((m) => (
-                <MovieCard
-                  key={m.id}
-                  item={m}
-                  type="movie"
-                  onUnlock={(item) => setUnlockTarget(item as Movie)}
-                />
+            <HorizontalScroll
+              title="Similar Movies"
+              subtitle="Ranked by content similarity (genres, director, cast & storyline)"
+            >
+              {similar.map((item) => (
+                <div
+                  key={item.movie.id}
+                  className="flex-shrink-0"
+                  style={{ width: "clamp(130px, 18vw, 180px)" }}
+                >
+                  <MovieCard
+                    item={item.movie}
+                    type="movie"
+                    className="w-full"
+                    onUnlock={(m) => setUnlockTarget(m as Movie)}
+                  />
+                  <p className="mt-1 truncate px-0.5 text-[11px] text-muted-foreground">
+                    <span className="font-semibold text-emerald-400">
+                      {item.similarityScore}%
+                    </span>
+                    {item.matchedReasons[0]
+                      ? ` · ${item.matchedReasons[0]}`
+                      : ""}
+                  </p>
+                </div>
               ))}
             </HorizontalScroll>
           </section>

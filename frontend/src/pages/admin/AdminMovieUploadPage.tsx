@@ -17,6 +17,7 @@ import {
   Lock,
   Save,
   Sparkles,
+  TrendingUp,
   Upload,
   X,
 } from "lucide-react";
@@ -26,6 +27,10 @@ import Button from "@/components/ui/Button";
 import { formatVND } from "@/lib/format";
 import { getErrorMessage } from "@/services/apiClient";
 import { createMovieApi, getPricingSettings } from "@/services/adminService";
+import {
+  predictUpcomingMovieApi,
+  type PopularityPrediction,
+} from "@/services/recommendationService";
 import type { AccessMode, PriceSource, PublicationStatus } from "@/types";
 
 type UploadField = "video" | "poster" | "backdrop";
@@ -230,6 +235,10 @@ export default function AdminMovieUploadPage() {
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [predicting, setPredicting] = useState(false);
+  const [prediction, setPrediction] = useState<PopularityPrediction | null>(
+    null,
+  );
   const [form, setForm] = useState({
     title: "",
     originalTitle: "",
@@ -316,6 +325,32 @@ export default function AdminMovieUploadPage() {
       return;
     }
     toast.success("Movie draft saved locally");
+  }
+
+  async function handlePredictPopularity() {
+    if (
+      !form.title.trim() ||
+      !form.overview.trim() ||
+      selectedGenres.length === 0
+    ) {
+      toast.error("Enter title, overview, and at least one genre to predict");
+      return;
+    }
+    setPredicting(true);
+    try {
+      const result = await predictUpcomingMovieApi({
+        title: form.title.trim(),
+        overview: form.overview.trim(),
+        genres: selectedGenres,
+        director: form.director.trim() || undefined,
+        cast: form.cast.trim() || undefined,
+      });
+      setPrediction(result);
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Could not run popularity prediction"));
+    } finally {
+      setPredicting(false);
+    }
   }
 
   async function handleUpload() {
@@ -864,6 +899,72 @@ export default function AdminMovieUploadPage() {
                 className="h-4 w-4 accent-primary"
               />
             </label>
+          </section>
+
+          <section className="rounded-2xl border border-border bg-card p-5">
+            <div className="mb-3 flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
+                <TrendingUp className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-foreground">
+                  Popularity Forecast
+                </h2>
+                <p className="text-[11px] text-muted-foreground">
+                  Content-based KNN prediction
+                </p>
+              </div>
+            </div>
+
+            <Button
+              fullWidth
+              size="sm"
+              variant="secondary"
+              loading={predicting}
+              onClick={handlePredictPopularity}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+              Predict Popularity
+            </Button>
+
+            {prediction && (
+              <div className="mt-4 space-y-3 border-t border-border pt-4">
+                <div className="flex items-center justify-between rounded-xl border border-border bg-muted/60 p-3">
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Predicted Class
+                    </p>
+                    <p className="text-sm font-bold text-foreground">
+                      {prediction.popularityClass} · {prediction.popularityLabel}
+                    </p>
+                  </div>
+                  <span className="rounded-lg bg-primary/15 px-2.5 py-1 text-sm font-black text-primary">
+                    {prediction.predictedRating.toFixed(1)}/10
+                  </span>
+                </div>
+
+                <div>
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Top Similar Movies (KNN)
+                  </p>
+                  <div className="space-y-1.5">
+                    {prediction.similarMovies.map((item) => (
+                      <div
+                        key={item.movie.id}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {item.movie.title}
+                        </span>
+                        <span className="flex-shrink-0 font-mono text-[11px] text-emerald-400">
+                          {item.similarityScore}% (d={item.distance.toFixed(2)})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
 
           <div className="rounded-2xl border border-border bg-muted/30 p-4">
