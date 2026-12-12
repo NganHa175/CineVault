@@ -17,6 +17,12 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return res.status(err.status).json({ message: err.message });
   }
 
+  if ((err as { name?: string }).name === "MulterError") {
+    return res
+      .status(400)
+      .json({ message: (err as { message?: string }).message ?? "File upload failed" });
+  }
+
   // Lỗi lạ khác (bug) → log ra server để lập trình viên xem, client chỉ nhận thông báo chung
   console.error("❌ Unhandled error:", err);
   return res.status(500).json({ message: "Lỗi máy chủ nội bộ" });

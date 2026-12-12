@@ -40,7 +40,7 @@ import Button from "@/components/ui/Button";
 import UnlockModal from "@/features/movies/UnlockModal";
 import { useAuth } from "@/hooks/useAuth";
 import { formatVND } from "@/lib/format";
-import { getErrorMessage } from "@/services/apiClient";
+import { API_BASE_URL, getErrorMessage } from "@/services/apiClient";
 import {
   getFavorites,
   getWatchHistory,
@@ -64,6 +64,7 @@ interface ResolvedContent {
   eyebrow: string;
   overview: string;
   image: string;
+  playbackUrl?: string;
   durationMinutes: number;
   accessMode: "FREE" | "LOCKED";
   resolvedPrice: number;
@@ -89,6 +90,15 @@ const SUBTITLE_OPTIONS: { value: SubtitleOption; label: string }[] = [
   { value: "EN", label: "English" },
   { value: "VI", label: "Tiếng Việt" },
 ];
+
+function resolveMediaUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const origin = API_BASE_URL.replace(/\/api\/?$/, "");
+  return `${origin}${trimmed.startsWith("/") ? "" : "/"}${trimmed}`;
+}
 
 function formatTime(seconds: number) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
@@ -151,14 +161,26 @@ function WatchPageContent({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const playerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
-  const totalSeconds = content.durationMinutes * 60;
+  const fallbackTotalSeconds = Math.max(1, content.durationMinutes * 60);
+  const [videoDuration, setVideoDuration] = useState<number | null>(null);
+  const totalSeconds = videoDuration ?? fallbackTotalSeconds;
+
+  const resolvedVideoUrl = resolveMediaUrl(content.playbackUrl);
+  const access = getAccess(content.item.id);
+  const watchable = canWatch({
+    accessMode: content.accessMode,
+    publicationStatus: content.item.publicationStatus,
+    contentId: content.item.id,
+  });
+  const hasRealVideo = Boolean(watchable && resolvedVideoUrl);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(75);
   const [progress, setProgress] = useState(() =>
-    initialProgress < totalSeconds ? initialProgress : 0,
+    initialProgress < fallbackTotalSeconds ? initialProgress : 0,
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoplay, setAutoplay] = useState(true);
@@ -171,6 +193,8 @@ function WatchPageContent({
   );
 
   const progressRef = useRef(progress);
+  const lastSavedRef = useRef<number>(0);
+
   useEffect(() => {
     progressRef.current = progress;
   }, [progress]);
@@ -203,11 +227,13 @@ function WatchPageContent({
 
   const persistProgress = useCallback(
     (seconds: number) => {
-      if (!isAuthenticated || totalSeconds <= 0 || seconds <= 0) return;
+      const safeSec = Math.floor(seconds);
+      if (!isAuthenticated || totalSeconds <= 0 || safeSec <= 0) return;
+      lastSavedRef.current = safeSec;
       void saveWatchProgressApi({
         contentType: content.contentType,
         contentId: content.item.id,
-        progressSeconds: seconds,
+        progressSeconds: safeSec,
         totalSeconds,
       }).then(() => {
         void queryClient.invalidateQueries({
@@ -224,22 +250,60 @@ function WatchPageContent({
     ],
   );
 
-  const access = getAccess(content.item.id);
-  const watchable = canWatch({
-    accessMode: content.accessMode,
-    publicationStatus: content.item.publicationStatus,
-    contentId: content.item.id,
-  });
+  // Keep HTML5 <video> volume, muted, and playbackRate in sync
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = Math.min(1, Math.max(0, volume / 100));
+    video.muted = isMuted;
+  }, [volume, isMuted, hasRealVideo]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.playbackRate = playbackSpeed;
+  }, [playbackSpeed, hasRealVideo]);
+
+  const togglePlay = useCallback(() => {
+    if (hasRealVideo && videoRef.current) {
+      const video = videoRef.current;
+      if (video.paused || video.ended) {
+        void video.play().catch(() => {
+          toast.error("Playback blocked by browser. Click Play to retry.");
+        });
+      } else {
+        video.pause();
+      }
+      return;
+    }
+
+    setIsPlaying((playing) => {
+      if (playing) persistProgress(progressRef.current);
+      return !playing;
+    });
+  }, [hasRealVideo, persistProgress]);
+
+  const seekTo = useCallback(
+    (targetSec: number) => {
+      const clamped = Math.min(totalSeconds, Math.max(0, targetSec));
+      if (hasRealVideo && videoRef.current) {
+        videoRef.current.currentTime = clamped;
+      }
+      setProgress(clamped);
+      persistProgress(clamped);
+    },
+    [hasRealVideo, persistProgress, totalSeconds],
+  );
 
   const seekBy = useCallback(
     (amount: number) => {
-      setProgress((current) => {
-        const next = Math.min(totalSeconds, Math.max(0, current + amount));
-        persistProgress(next);
-        return next;
-      });
+      const base =
+        hasRealVideo && videoRef.current
+          ? videoRef.current.currentTime
+          : progressRef.current;
+      seekTo(base + amount);
     },
-    [persistProgress, totalSeconds],
+    [hasRealVideo, seekTo],
   );
 
   const toggleFullscreen = useCallback(async () => {
@@ -255,9 +319,9 @@ function WatchPageContent({
     }
   }, []);
 
-  // Playback timer + periodic progress persistence to PostgreSQL
+  // Fallback simulated timer ONLY when movie/episode has no uploaded video file yet
   useEffect(() => {
-    if (!isPlaying || !watchable || totalSeconds === 0) return;
+    if (hasRealVideo || !isPlaying || !watchable || totalSeconds === 0) return;
 
     const intervalMs = Math.max(200, Math.round(1000 / playbackSpeed));
     const timer = window.setInterval(() => {
@@ -283,6 +347,7 @@ function WatchPageContent({
   }, [
     autoplay,
     content.nextEpisode,
+    hasRealVideo,
     isPlaying,
     navigate,
     persistProgress,
@@ -328,10 +393,7 @@ function WatchPageContent({
         case " ":
         case "k":
           event.preventDefault();
-          setIsPlaying((playing) => {
-            if (playing) persistProgress(progressRef.current);
-            return !playing;
-          });
+          togglePlay();
           break;
         case "arrowleft":
         case "j":
@@ -359,7 +421,7 @@ function WatchPageContent({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [persistProgress, seekBy, toggleFullscreen, watchable]);
+  }, [seekBy, toggleFullscreen, togglePlay, watchable]);
 
   const queue = useMemo(() => {
     if (content.contentType === "EPISODE" && content.season) {
@@ -397,18 +459,15 @@ function WatchPageContent({
     setUnlockOpen(true);
   }
 
-  function togglePlay() {
-    setIsPlaying((playing) => {
-      if (playing) persistProgress(progress);
-      return !playing;
-    });
-  }
-
   const activeEpisode =
     content.contentType === "EPISODE" ? (content.item as Episode) : undefined;
   const activeSubtitleLabel =
     SUBTITLE_OPTIONS.find((option) => option.value === subtitle)?.label ??
     "Off";
+  const controlsFadeClass =
+    hasRealVideo && isPlaying && !activeMenu
+      ? "opacity-0 group-hover/player:opacity-100"
+      : "opacity-100";
 
   return (
     <>
@@ -441,25 +500,90 @@ function WatchPageContent({
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div
               ref={playerRef}
-              onClick={() => activeMenu && setActiveMenu(null)}
+              onClick={() => {
+                if (activeMenu) {
+                  setActiveMenu(null);
+                } else if (hasRealVideo) {
+                  togglePlay();
+                }
+              }}
               className="group/player relative aspect-video overflow-hidden rounded-2xl border border-white/10 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.45)]"
             >
-              <img
-                src={content.image}
-                alt=""
-                className={`absolute inset-0 h-full w-full object-cover transition duration-700 ${
-                  watchable ? "opacity-80" : "scale-105 opacity-35 blur-sm"
+              {hasRealVideo ? (
+                <video
+                  ref={videoRef}
+                  src={resolvedVideoUrl}
+                  poster={content.image}
+                  playsInline
+                  preload="metadata"
+                  crossOrigin="anonymous"
+                  onLoadedMetadata={(event) => {
+                    const el = event.currentTarget;
+                    if (Number.isFinite(el.duration) && el.duration > 0) {
+                      const realDur = Math.floor(el.duration);
+                      setVideoDuration(realDur);
+                      if (initialProgress > 0 && initialProgress < realDur - 2) {
+                        el.currentTime = initialProgress;
+                        setProgress(initialProgress);
+                      }
+                    }
+                  }}
+                  onTimeUpdate={(event) => {
+                    const sec = Math.floor(event.currentTarget.currentTime);
+                    setProgress(sec);
+                    if (Math.abs(sec - lastSavedRef.current) >= 10) {
+                      persistProgress(sec);
+                    }
+                  }}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={() => {
+                    setIsPlaying(false);
+                    if (videoRef.current) {
+                      persistProgress(videoRef.current.currentTime);
+                    }
+                  }}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    persistProgress(totalSeconds);
+                    if (autoplay && content.nextEpisode) {
+                      toast.info(`Up next: ${content.nextEpisode.title}`);
+                      navigate(`/watch/episode/${content.nextEpisode.id}`);
+                    }
+                  }}
+                  onError={() => {
+                    setIsPlaying(false);
+                    toast.error(
+                      "Could not play this video file. Ensure it is a browser-supported MP4 or WebM.",
+                    );
+                  }}
+                  className="absolute inset-0 h-full w-full bg-black object-contain"
+                />
+              ) : (
+                <img
+                  src={content.image}
+                  alt=""
+                  className={`absolute inset-0 h-full w-full object-cover transition duration-700 ${
+                    watchable ? "opacity-80" : "scale-105 opacity-35 blur-sm"
+                  }`}
+                />
+              )}
+
+              <div
+                className={`pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/10 to-black/55 transition-opacity duration-300 ${
+                  watchable ? controlsFadeClass : "opacity-100"
                 }`}
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/10 to-black/55" />
 
               {watchable ? (
                 <>
                   {/* Top overlay */}
-                  <div className="absolute inset-x-0 top-0 flex items-center justify-between p-4 opacity-100 transition-opacity md:p-6">
+                  <div
+                    className={`pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between p-4 transition-opacity duration-300 md:p-6 ${controlsFadeClass}`}
+                  >
                     <div className="min-w-0">
                       <p className="truncate text-xs font-semibold uppercase tracking-[0.18em] text-white/55">
                         {isPlaying ? "Now playing" : "Paused"}
+                        {hasRealVideo ? " · Direct Stream" : " · Preview"}
                       </p>
                       <p className="mt-1 truncate text-sm font-semibold text-white md:text-base">
                         {content.title}
@@ -498,8 +622,8 @@ function WatchPageContent({
                     )}
                   </button>
 
-                  {/* Subtitle preview while playing */}
-                  {isPlaying && subtitle !== "OFF" && (
+                  {/* Subtitle preview (preview mode only so real video stays clean) */}
+                  {!hasRealVideo && isPlaying && subtitle !== "OFF" && (
                     <div className="pointer-events-none absolute inset-x-6 bottom-20 flex justify-center md:bottom-24">
                       <span className="rounded-md bg-black/70 px-3 py-1 text-center text-xs font-medium text-white/95 backdrop-blur-sm md:text-sm">
                         {subtitle === "VI"
@@ -511,7 +635,7 @@ function WatchPageContent({
 
                   {/* Bottom controls */}
                   <div
-                    className="absolute inset-x-0 bottom-0 p-3 md:p-5"
+                    className={`absolute inset-x-0 bottom-0 p-3 transition-opacity duration-300 md:p-5 ${controlsFadeClass}`}
                     onClick={(event) => event.stopPropagation()}
                   >
                     <div className="mb-2 flex items-center gap-3">
@@ -530,12 +654,10 @@ function WatchPageContent({
                           type="range"
                           min={0}
                           max={totalSeconds}
-                          value={progress}
-                          onChange={(event) => {
-                            const next = Number(event.target.value);
-                            setProgress(next);
-                            persistProgress(next);
-                          }}
+                          value={Math.min(progress, totalSeconds)}
+                          onChange={(event) =>
+                            seekTo(Number(event.target.value))
+                          }
                           className="relative z-10 h-2 w-full cursor-pointer appearance-none bg-transparent accent-primary"
                         />
                       </div>
@@ -902,6 +1024,11 @@ function WatchPageContent({
               <span className="rounded-full border border-border bg-card px-3 py-1.5">
                 16+
               </span>
+              {hasRealVideo && (
+                <span className="rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-emerald-400">
+                  HD Stream Ready
+                </span>
+              )}
               {hasPremium && content.accessMode === "LOCKED" && (
                 <span className="flex items-center gap-1 rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-amber-400">
                   <Crown className="h-3 w-3" /> Premium access
@@ -1080,6 +1207,7 @@ export default function WatchPage() {
         eyebrow: `${movie.releaseYear} · ${movie.genres.join(" · ")}`,
         overview: movie.overview,
         image: movie.backdropUrl ?? movie.posterUrl,
+        playbackUrl: movie.playbackUrl,
         durationMinutes: movie.runtimeMinutes,
         accessMode: movie.accessMode,
         resolvedPrice: movie.resolvedPrice,
@@ -1102,6 +1230,7 @@ export default function WatchPage() {
         eyebrow: `${series.title} · S${season.seasonNumber} E${episode.episodeNumber}`,
         overview: episode.overview,
         image: episode.thumbnailUrl ?? series.backdropUrl ?? series.posterUrl,
+        playbackUrl: episode.playbackUrl,
         durationMinutes: episode.durationMinutes,
         accessMode: episode.accessMode,
         resolvedPrice: episode.resolvedPrice,

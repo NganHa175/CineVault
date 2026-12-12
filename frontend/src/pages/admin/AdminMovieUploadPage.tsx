@@ -26,7 +26,7 @@ import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import { formatVND } from "@/lib/format";
 import { getErrorMessage } from "@/services/apiClient";
-import { createMovieApi, getPricingSettings } from "@/services/adminService";
+import { getPricingSettings, uploadMovieApi } from "@/services/adminService";
 import {
   predictUpcomingMovieApi,
   type PopularityPrediction,
@@ -74,32 +74,24 @@ function formatFileSize(bytes: number) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-async function imageFileToDataUrl(
-  file: File,
-  maxWidth: number,
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image file"));
-    reader.onload = () => {
-      const imgEl = new window.Image();
-      imgEl.onerror = () => resolve(String(reader.result));
-      imgEl.onload = () => {
-        const scale = Math.min(1, maxWidth / imgEl.width);
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(imgEl.width * scale));
-        canvas.height = Math.max(1, Math.round(imgEl.height * scale));
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(imgEl, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", 0.85));
-      };
-      imgEl.src = String(reader.result);
+function readVideoDurationMinutes(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      const mins =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.max(1, Math.round(video.duration / 60))
+          : null;
+      URL.revokeObjectURL(url);
+      resolve(mins);
     };
-    reader.readAsDataURL(file);
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    video.src = url;
   });
 }
 
@@ -230,7 +222,6 @@ export default function AdminMovieUploadPage() {
   });
   const [previewUrls, setPreviewUrls] = useState({ poster: "", backdrop: "" });
   const previewUrlsRef = useRef(previewUrls);
-  const uploadIntervalRef = useRef<number | null>(null);
 
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
@@ -268,14 +259,22 @@ export default function AdminMovieUploadPage() {
       if (previewUrlsRef.current.backdrop) {
         URL.revokeObjectURL(previewUrlsRef.current.backdrop);
       }
-      if (uploadIntervalRef.current !== null) {
-        window.clearInterval(uploadIntervalRef.current);
-      }
     };
   }, []);
 
   function updateFile(field: UploadField, file: File | null) {
     setFiles((current) => ({ ...current, [field]: file }));
+    if (field === "video" && file) {
+      void readVideoDurationMinutes(file).then((mins) => {
+        if (mins) {
+          setForm((current) =>
+            current.runtimeMinutes
+              ? current
+              : { ...current, runtimeMinutes: String(mins) },
+          );
+        }
+      });
+    }
     if (field === "poster" || field === "backdrop") {
       setPreviewUrls((current) => {
         if (current[field]) URL.revokeObjectURL(current[field]);
@@ -361,44 +360,46 @@ export default function AdminMovieUploadPage() {
     }
 
     setIsUploading(true);
-    setUploadProgress(15);
-    uploadIntervalRef.current = window.setInterval(() => {
-      setUploadProgress((current) => Math.min(current + 12, 88));
-    }, 180);
+    setUploadProgress(5);
 
     try {
-      const posterUrl = await imageFileToDataUrl(files.poster!, 600);
-      const backdropUrl = files.backdrop
-        ? await imageFileToDataUrl(files.backdrop, 1200)
-        : undefined;
+      const formData = new FormData();
+      formData.append("video", files.video!);
+      formData.append("poster", files.poster!);
+      if (files.backdrop) formData.append("backdrop", files.backdrop);
 
-      await createMovieApi({
-        title: form.title.trim(),
-        originalTitle: form.originalTitle.trim() || undefined,
-        overview: form.overview.trim(),
-        posterUrl,
-        backdropUrl,
-        trailerUrl: form.trailerUrl.trim() || undefined,
-        genres: selectedGenres,
-        releaseYear: Number(form.releaseYear),
-        runtimeMinutes: Number(form.runtimeMinutes),
-        director: form.director.trim() || undefined,
-        cast: form.cast.trim() || undefined,
-        accessMode: form.accessMode,
-        priceSource: form.priceSource,
-        customPrice:
-          form.priceSource === "CUSTOM"
-            ? Number(form.customPrice) || 0
-            : undefined,
-        unlockDurationHours: Number(form.unlockDurationHours) || 24,
-        publicationStatus: form.publicationStatus,
-        isFeatured: form.featured,
-      });
-
-      if (uploadIntervalRef.current !== null) {
-        window.clearInterval(uploadIntervalRef.current);
-        uploadIntervalRef.current = null;
+      formData.append("title", form.title.trim());
+      if (form.originalTitle.trim()) {
+        formData.append("originalTitle", form.originalTitle.trim());
       }
+      formData.append("overview", form.overview.trim());
+      if (form.trailerUrl.trim()) {
+        formData.append("trailerUrl", form.trailerUrl.trim());
+      }
+      formData.append("genres", JSON.stringify(selectedGenres));
+      formData.append("releaseYear", String(Number(form.releaseYear)));
+      formData.append("runtimeMinutes", String(Number(form.runtimeMinutes)));
+      if (form.director.trim()) {
+        formData.append("director", form.director.trim());
+      }
+      if (form.cast.trim()) {
+        formData.append("cast", form.cast.trim());
+      }
+      formData.append("accessMode", form.accessMode);
+      formData.append("priceSource", form.priceSource);
+      if (form.priceSource === "CUSTOM") {
+        formData.append("customPrice", String(Number(form.customPrice) || 0));
+      }
+      formData.append(
+        "unlockDurationHours",
+        String(Number(form.unlockDurationHours) || 24),
+      );
+      formData.append("publicationStatus", form.publicationStatus);
+      formData.append("isFeatured", String(form.featured));
+
+      const uploadedMovie = await uploadMovieApi(formData, (pct) =>
+        setUploadProgress(pct),
+      );
       setUploadProgress(100);
 
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
@@ -406,15 +407,11 @@ export default function AdminMovieUploadPage() {
 
       toast.success(
         form.publicationStatus === "PUBLISHED"
-          ? `"${form.title}" uploaded and published`
-          : `"${form.title}" uploaded as hidden`,
+          ? `"${uploadedMovie.title}" uploaded & ready to watch!`
+          : `"${uploadedMovie.title}" uploaded as hidden`,
       );
       navigate("/admin/content");
     } catch (err) {
-      if (uploadIntervalRef.current !== null) {
-        window.clearInterval(uploadIntervalRef.current);
-        uploadIntervalRef.current = null;
-      }
       setIsUploading(false);
       setUploadProgress(0);
       toast.error(getErrorMessage(err, "Upload failed"));

@@ -1,7 +1,9 @@
+import fs from "node:fs";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { AdminService } from "../services/AdminService";
 import { RecommendationService } from "../services/RecommendationService";
+import { badRequest } from "../utils/httpError";
 import { parse } from "../utils/validate";
 
 const priceSourceEnum = z.enum(["PRESET_1", "PRESET_2", "CUSTOM"]);
@@ -100,6 +102,121 @@ export const AdminController = {
     const data = parse(createMovieSchema, req.body);
     const movie = await AdminService.createMovie(data);
     res.status(201).json({ message: "Movie uploaded", movie });
+  },
+
+  async uploadMovie(req: Request, res: Response) {
+    const filesMap = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+    const videoFile = filesMap.video?.[0];
+    const posterFile = filesMap.poster?.[0];
+    const backdropFile = filesMap.backdrop?.[0];
+
+    const cleanupFiles = () => {
+      for (const f of [videoFile, posterFile, backdropFile]) {
+        if (f?.path && fs.existsSync(f.path)) {
+          fs.unlink(f.path, () => undefined);
+        }
+      }
+    };
+
+    try {
+      if (!videoFile) throw badRequest("Movie video file is required");
+      if (!posterFile) throw badRequest("Poster image file is required");
+
+      const baseUrl = `${req.protocol}://${req.get("host")}`;
+      const playbackUrl = `${baseUrl}/uploads/videos/${videoFile.filename}`;
+      const posterUrl = `${baseUrl}/uploads/images/${posterFile.filename}`;
+      const backdropUrl = backdropFile
+        ? `${baseUrl}/uploads/images/${backdropFile.filename}`
+        : undefined;
+
+      const body = req.body as Record<string, unknown>;
+      let genres: string[] = [];
+      if (typeof body.genres === "string") {
+        try {
+          const parsed = JSON.parse(body.genres) as unknown;
+          genres = Array.isArray(parsed)
+            ? parsed.map(String)
+            : body.genres.split(",").map((g) => g.trim()).filter(Boolean);
+        } catch {
+          genres = body.genres.split(",").map((g) => g.trim()).filter(Boolean);
+        }
+      } else if (Array.isArray(body.genres)) {
+        genres = body.genres.map(String);
+      }
+
+      const data = parse(createMovieSchema, {
+        title: typeof body.title === "string" ? body.title : "",
+        originalTitle:
+          typeof body.originalTitle === "string" && body.originalTitle.trim()
+            ? body.originalTitle.trim()
+            : undefined,
+        overview: typeof body.overview === "string" ? body.overview : "",
+        posterUrl,
+        backdropUrl,
+        playbackUrl,
+        trailerUrl:
+          typeof body.trailerUrl === "string" && body.trailerUrl.trim()
+            ? body.trailerUrl.trim()
+            : undefined,
+        genres,
+        releaseYear: Number(body.releaseYear),
+        runtimeMinutes: Number(body.runtimeMinutes),
+        director:
+          typeof body.director === "string" && body.director.trim()
+            ? body.director.trim()
+            : undefined,
+        cast:
+          typeof body.cast === "string" && body.cast.trim()
+            ? body.cast.trim()
+            : undefined,
+        accessMode: body.accessMode === "LOCKED" ? "LOCKED" : "FREE",
+        priceSource:
+          body.priceSource === "PRESET_1" ||
+          body.priceSource === "PRESET_2" ||
+          body.priceSource === "CUSTOM"
+            ? body.priceSource
+            : undefined,
+        customPrice:
+          body.customPrice !== undefined && String(body.customPrice).trim() !== ""
+            ? Number(body.customPrice)
+            : undefined,
+        unlockDurationHours:
+          body.unlockDurationHours !== undefined &&
+          String(body.unlockDurationHours).trim() !== ""
+            ? Number(body.unlockDurationHours)
+            : undefined,
+        publicationStatus:
+          body.publicationStatus === "HIDDEN" ? "HIDDEN" : "PUBLISHED",
+        isFeatured:
+          body.isFeatured === true || body.isFeatured === "true",
+      });
+
+      const movie = await AdminService.createMovie(data);
+      res.status(201).json({ message: "Movie uploaded successfully", movie });
+    } catch (err) {
+      cleanupFiles();
+      throw err;
+    }
+  },
+
+  async uploadMovieVideo(req: Request, res: Response) {
+    const videoFile = req.file;
+    if (!videoFile) throw badRequest("Video file is required");
+
+    const baseUrl = `${req.protocol}://${req.get("host")}`;
+    const playbackUrl = `${baseUrl}/uploads/videos/${videoFile.filename}`;
+
+    try {
+      const movie = await AdminService.updateMovie(req.params.id as string, {
+        playbackUrl,
+      });
+      res.json({ message: "Movie video uploaded", movie });
+    } catch (err) {
+      if (fs.existsSync(videoFile.path)) {
+        fs.unlink(videoFile.path, () => undefined);
+      }
+      throw err;
+    }
   },
 
   async predictMovie(req: Request, res: Response) {

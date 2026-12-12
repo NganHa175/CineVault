@@ -71,6 +71,49 @@ export async function createMovieApi(input: {
   return data.movie;
 }
 
+export async function uploadMovieApi(
+  formData: FormData,
+  onProgress?: (percent: number) => void,
+): Promise<Movie> {
+  const { data } = await apiClient.post<{ movie: Movie }>(
+    "/admin/movies/upload",
+    formData,
+    {
+      timeout: 0,
+      headers: { "Content-Type": undefined },
+      onUploadProgress: (evt) => {
+        if (!onProgress || !evt.total) return;
+        const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+        onProgress(pct);
+      },
+    },
+  );
+  return data.movie;
+}
+
+export async function uploadMovieVideoApi(
+  movieId: string,
+  videoFile: File,
+  onProgress?: (percent: number) => void,
+): Promise<Movie> {
+  const formData = new FormData();
+  formData.append("video", videoFile);
+  const { data } = await apiClient.post<{ movie: Movie }>(
+    `/admin/movies/${movieId}/video`,
+    formData,
+    {
+      timeout: 0,
+      headers: { "Content-Type": undefined },
+      onUploadProgress: (evt) => {
+        if (!onProgress || !evt.total) return;
+        const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+        onProgress(pct);
+      },
+    },
+  );
+  return data.movie;
+}
+
 export async function updateMovieApi(
   id: string,
   input: {

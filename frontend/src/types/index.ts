@@ -123,6 +123,7 @@ export interface Episode {
   title: string;
   overview: string;
   thumbnailUrl?: string;
+  playbackUrl?: string;
   durationMinutes: number;
   publicationStatus: PublicationStatus;
   accessMode: AccessMode;
