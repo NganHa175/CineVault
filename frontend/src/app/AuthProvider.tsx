@@ -1,18 +1,12 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AccessMode,
-  AuthState,
   ContentAccess,
   PublicationStatus,
   User,
 } from "@/types";
+import { AuthContext } from "@/hooks/useAuth";
 import {
   clearAuthToken,
   getAuthToken,
@@ -33,7 +27,6 @@ interface SessionData {
 }
 
 const EMPTY_ACCESSES: ContentAccess[] = [];
-const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
@@ -121,7 +114,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     if (!token) return;
-    await queryClient.invalidateQueries({ queryKey: ["auth", "session", token] });
+    await queryClient.invalidateQueries({
+      queryKey: ["auth", "session", token],
+    });
   }, [queryClient, token]);
 
   const getAccess = useCallback(
@@ -236,11 +231,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function useAuth(): AuthState {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
-  return ctx;
 }

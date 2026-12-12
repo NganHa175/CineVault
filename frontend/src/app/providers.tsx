@@ -1,11 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AuthProvider } from "@/hooks/useAuth";
+import { AuthProvider } from "./AuthProvider";
 
-/**
- * Gom cac Provider toan app: TanStack Query (cho services goi API sau nay)
- * va Auth context (mock). App chi con mounting ErrorBoundary + Providers + Router.
- */
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
     () =>
@@ -13,7 +9,7 @@ export function Providers({ children }: { children: ReactNode }) {
         defaultOptions: {
           queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false },
         },
-      })
+      }),
   );
 
   return (
