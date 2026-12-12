@@ -1,6 +1,17 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router";
-import { ChevronLeft, Save, Lock, Unlock, Eye, EyeOff, Upload } from "lucide-react";
+import {
+  ChevronLeft,
+  Save,
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff,
+  Upload,
+  Pause,
+  Play,
+  X,
+} from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Button from "@/components/ui/Button";
 import type {
@@ -11,7 +22,13 @@ import type {
   PriceSource,
 } from "@/types";
 import { toast } from "sonner";
-import { uploadVideoInChunks } from "@/lib/chunkedUpload";
+import {
+  cancelChunkUploadSession,
+  formatEta,
+  uploadVideoInChunks,
+  UploadAbortedError,
+  type ChunkUploadProgress,
+} from "@/lib/chunkedUpload";
 import { getErrorMessage } from "@/services/apiClient";
 import {
   getContentOverview,
@@ -29,8 +46,22 @@ function MovieEditorForm({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const [pendingVideoFile, setPendingVideoFile] = useState<File | null>(null);
+  const activeUploadIdRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const abortReasonRef = useRef<"paused" | "cancelled">("paused");
   const [videoUploading, setVideoUploading] = useState(false);
+  const [videoPaused, setVideoPaused] = useState(false);
   const [videoUploadPct, setVideoUploadPct] = useState(0);
+  const [videoChunkInfo, setVideoChunkInfo] =
+    useState<ChunkUploadProgress | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortReasonRef.current = "paused";
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const [form, setForm] = useState({
     publicationStatus: movie.publicationStatus as PublicationStatus,
@@ -83,26 +114,77 @@ function MovieEditorForm({
     saveMutation.mutate();
   }
 
+  function handlePauseVideoUpload() {
+    abortReasonRef.current = "paused";
+    abortControllerRef.current?.abort();
+  }
+
+  async function handleCancelVideoUpload() {
+    abortReasonRef.current = "cancelled";
+    abortControllerRef.current?.abort();
+    const id = activeUploadIdRef.current;
+    activeUploadIdRef.current = null;
+    setPendingVideoFile(null);
+    setVideoUploading(false);
+    setVideoPaused(false);
+    setVideoUploadPct(0);
+    setVideoChunkInfo(null);
+    if (id) {
+      await cancelChunkUploadSession(id).catch(() => undefined);
+    }
+    toast.info("Video upload cancelled and temporary chunks cleared");
+  }
+
   async function handleVideoFileSelected(file: File | null) {
     if (!file) return;
+    setPendingVideoFile(file);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    abortReasonRef.current = "paused";
     setVideoUploading(true);
-    setVideoUploadPct(1);
+    setVideoPaused(false);
+    setVideoUploadPct((prev) => Math.max(prev, 1));
     try {
       const { playbackUrl } = await uploadVideoInChunks(file, {
-        onProgress: (info) => setVideoUploadPct(info.percent),
+        signal: controller.signal,
+        abortReasonRef,
+        onSessionReady: (id) => {
+          activeUploadIdRef.current = id;
+        },
+        onProgress: (info) => {
+          setVideoChunkInfo(info);
+          setVideoUploadPct(info.percent);
+        },
       });
+      activeUploadIdRef.current = null;
+      setPendingVideoFile(null);
       const updated = await updateMovieApi(movie.id, { playbackUrl });
-      setForm((f) => ({ ...f, playbackUrl: updated.playbackUrl ?? playbackUrl }));
+      setForm((f) => ({
+        ...f,
+        playbackUrl: updated.playbackUrl ?? playbackUrl,
+      }));
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
       void queryClient.invalidateQueries({ queryKey: ["movies"] });
+      setVideoUploading(false);
+      setVideoPaused(false);
+      setVideoUploadPct(0);
+      setVideoChunkInfo(null);
       toast.success("Video uploaded (100% lossless) and attached to movie!");
     } catch (err) {
-      toast.error(
-        `${getErrorMessage(err, "Video upload interrupted")} — re-select the same file to resume`,
-      );
-    } finally {
+      if (err instanceof UploadAbortedError && err.reason === "paused") {
+        setVideoUploading(false);
+        setVideoPaused(true);
+        toast.info("Upload paused — click Resume to continue");
+        return;
+      }
+      if (err instanceof UploadAbortedError && err.reason === "cancelled") {
+        return;
+      }
       setVideoUploading(false);
-      setVideoUploadPct(0);
+      setVideoPaused(true);
+      toast.error(
+        `${getErrorMessage(err, "Video upload interrupted")} — click Resume to continue`,
+      );
     }
   }
 
@@ -203,6 +285,77 @@ function MovieEditorForm({
                 placeholder="https://... or upload a video file above"
                 className="w-full px-4 py-2.5 rounded-xl bg-muted border border-border text-foreground focus:outline-none focus:border-primary/50 text-sm"
               />
+              {(videoUploading || videoPaused) && (
+                <div className="mt-3 rounded-xl border border-primary/30 bg-primary/5 p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-foreground">
+                      {videoPaused
+                        ? "Upload paused"
+                        : videoChunkInfo?.statusMessage ??
+                          `Uploading ${videoUploadPct}%`}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-primary">
+                        {videoUploadPct}%
+                      </span>
+                      {videoUploading &&
+                        videoChunkInfo?.phase !== "assembling" && (
+                          <button
+                            type="button"
+                            onClick={handlePauseVideoUpload}
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-semibold text-foreground hover:bg-muted"
+                          >
+                            <Pause className="h-3 w-3" /> Pause
+                          </button>
+                        )}
+                      {videoPaused && pendingVideoFile && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleVideoFileSelected(pendingVideoFile)
+                          }
+                          className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700"
+                        >
+                          <Play className="h-3 w-3" /> Resume
+                        </button>
+                      )}
+                      {videoChunkInfo?.phase !== "assembling" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelVideoUpload()}
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-semibold text-red-400 hover:bg-muted"
+                        >
+                          <X className="h-3 w-3" /> Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        videoPaused ? "bg-amber-400" : "bg-primary"
+                      }`}
+                      style={{ width: `${videoUploadPct}%` }}
+                    />
+                  </div>
+                  {videoChunkInfo && (
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>
+                        Chunk {videoChunkInfo.completedChunks}/
+                        {videoChunkInfo.totalChunks}
+                      </span>
+                      {videoUploading && videoChunkInfo.speedMBps > 0 && (
+                        <span>
+                          {videoChunkInfo.speedMBps} MB/s
+                          {videoChunkInfo.etaSeconds
+                            ? ` · ${formatEta(videoChunkInfo.etaSeconds)}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div>
               <label className="text-xs text-muted-foreground block mb-1.5">

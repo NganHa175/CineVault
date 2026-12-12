@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import {
+  AlertTriangle,
   ArrowLeft,
   BadgeCheck,
   Captions,
@@ -15,6 +16,7 @@ import {
   ChevronRight,
   Clock3,
   Crown,
+  Download,
   Expand,
   Heart,
   Languages,
@@ -178,6 +180,7 @@ function WatchPageContent({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(75);
   const [progress, setProgress] = useState(() =>
@@ -534,6 +537,7 @@ function WatchPageContent({
                   preload="metadata"
                   crossOrigin="anonymous"
                   onLoadedMetadata={(event) => {
+                    setVideoError(null);
                     const el = event.currentTarget;
                     if (Number.isFinite(el.duration) && el.duration > 0) {
                       const realDur = Math.floor(el.duration);
@@ -552,10 +556,14 @@ function WatchPageContent({
                     }
                   }}
                   onPlay={() => {
+                    setVideoError(null);
                     setIsPlaying(true);
                     setIsBuffering(false);
                   }}
-                  onPlaying={() => setIsBuffering(false)}
+                  onPlaying={() => {
+                    setVideoError(null);
+                    setIsBuffering(false);
+                  }}
                   onWaiting={() => setIsBuffering(true)}
                   onStalled={() => setIsBuffering(true)}
                   onPause={() => {
@@ -573,11 +581,23 @@ function WatchPageContent({
                       navigate(`/watch/episode/${content.nextEpisode.id}`);
                     }
                   }}
-                  onError={() => {
+                  onError={(event) => {
                     setIsPlaying(false);
-                    toast.error(
-                      "Could not play this video file. Ensure it is a browser-supported MP4 or WebM.",
-                    );
+                    setIsBuffering(false);
+                    const code = event.currentTarget.error?.code;
+                    let detail =
+                      "Could not play this video in your browser. If the file uses MKV, HEVC/H.265, or AC3/DTS audio, open or download the direct lossless file below.";
+                    if (code === 2) {
+                      detail =
+                        "Network error while streaming the video. Check your connection or retry playback.";
+                    } else if (code === 3) {
+                      detail =
+                        "Browser failed to decode the video stream (unsupported video/audio codec or corrupted frames).";
+                    } else if (code === 4) {
+                      detail =
+                        "Unsupported video format or codec for HTML5 playback (e.g., MKV, HEVC/H.265, or AC3/DTS audio). Use MP4 (H.264 + AAC) for universal browser playback, or open the lossless file directly.";
+                    }
+                    setVideoError(detail);
                   }}
                   className="absolute inset-0 h-full w-full bg-black object-contain"
                 />
@@ -624,32 +644,81 @@ function WatchPageContent({
                     </div>
                   </div>
 
-                  {/* Center play/pause */}
-                  {hasRealVideo && isBuffering && (
-                    <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-medium text-white backdrop-blur-md">
-                      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                      Buffering / reconnecting stream...
+                  {/* Center play/pause or playback diagnostic */}
+                  {hasRealVideo && videoError ? (
+                    <div
+                      onClick={(event) => event.stopPropagation()}
+                      className="absolute inset-0 z-20 flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm"
+                    >
+                      <div className="max-w-md text-center">
+                        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-amber-500/30 bg-amber-500/15 text-amber-400">
+                          <AlertTriangle className="h-6 w-6" />
+                        </div>
+                        <p className="text-base font-bold text-white">
+                          Browser could not decode this video
+                        </p>
+                        <p className="mt-2 text-xs leading-relaxed text-white/70">
+                          {videoError}
+                        </p>
+                        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVideoError(null);
+                              const video = videoRef.current;
+                              if (video) {
+                                video.load();
+                                void video.play().catch(() => undefined);
+                              }
+                            }}
+                            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white transition hover:bg-primary/90"
+                          >
+                            Retry Playback
+                          </button>
+                          {resolvedVideoUrl && (
+                            <a
+                              href={resolvedVideoUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              download
+                              className="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Open / Download Direct File
+                            </a>
+                          )}
+                        </div>
+                      </div>
                     </div>
+                  ) : (
+                    <>
+                      {hasRealVideo && isBuffering && (
+                        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-medium text-white backdrop-blur-md">
+                          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+                          Buffering / reconnecting stream...
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={isPlaying ? "Pause" : "Play"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          togglePlay();
+                        }}
+                        className={`absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white shadow-2xl backdrop-blur-md transition-all hover:scale-105 hover:bg-primary ${
+                          isPlaying
+                            ? "h-14 w-14 opacity-0 group-hover/player:opacity-100"
+                            : "h-16 w-16 opacity-100 md:h-20 md:w-20"
+                        }`}
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-6 w-6 fill-current md:h-7 md:w-7" />
+                        ) : (
+                          <Play className="ml-1 h-7 w-7 fill-current md:h-9 md:w-9" />
+                        )}
+                      </button>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    aria-label={isPlaying ? "Pause" : "Play"}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      togglePlay();
-                    }}
-                    className={`absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white shadow-2xl backdrop-blur-md transition-all hover:scale-105 hover:bg-primary ${
-                      isPlaying
-                        ? "h-14 w-14 opacity-0 group-hover/player:opacity-100"
-                        : "h-16 w-16 opacity-100 md:h-20 md:w-20"
-                    }`}
-                  >
-                    {isPlaying ? (
-                      <Pause className="h-6 w-6 fill-current md:h-7 md:w-7" />
-                    ) : (
-                      <Play className="ml-1 h-7 w-7 fill-current md:h-9 md:w-9" />
-                    )}
-                  </button>
 
                   {/* Subtitle preview (preview mode only so real video stays clean) */}
                   {!hasRealVideo && isPlaying && subtitle !== "OFF" && (

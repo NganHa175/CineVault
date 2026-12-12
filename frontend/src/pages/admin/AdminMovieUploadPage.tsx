@@ -7,6 +7,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -28,7 +29,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import {
+  buildFileFingerprint,
   cancelChunkUploadSession,
+  formatEta,
   uploadVideoInChunks,
   UploadAbortedError,
   type ChunkUploadProgress,
@@ -240,6 +243,10 @@ export default function AdminMovieUploadPage() {
     null,
   );
   const activeUploadIdRef = useRef<string | null>(null);
+  const completedVideoRef = useRef<{
+    fingerprint: string;
+    playbackUrl: string;
+  } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<"paused" | "cancelled">("paused");
   const [predicting, setPredicting] = useState(false);
@@ -282,16 +289,19 @@ export default function AdminMovieUploadPage() {
 
   function updateFile(field: UploadField, file: File | null) {
     setFiles((current) => ({ ...current, [field]: file }));
-    if (field === "video" && file) {
-      void readVideoDurationMinutes(file).then((mins) => {
-        if (mins) {
-          setForm((current) =>
-            current.runtimeMinutes
-              ? current
-              : { ...current, runtimeMinutes: String(mins) },
-          );
-        }
-      });
+    if (field === "video") {
+      completedVideoRef.current = null;
+      if (file) {
+        void readVideoDurationMinutes(file).then((mins) => {
+          if (mins) {
+            setForm((current) =>
+              current.runtimeMinutes
+                ? current
+                : { ...current, runtimeMinutes: String(mins) },
+            );
+          }
+        });
+      }
     }
     if (field === "poster" || field === "backdrop") {
       setPreviewUrls((current) => {
@@ -380,6 +390,7 @@ export default function AdminMovieUploadPage() {
     abortControllerRef.current?.abort();
     const id = activeUploadIdRef.current;
     activeUploadIdRef.current = null;
+    completedVideoRef.current = null;
     setIsUploading(false);
     setIsPaused(false);
     setUploadProgress(0);
@@ -405,19 +416,29 @@ export default function AdminMovieUploadPage() {
     setUploadProgress((prev) => Math.max(prev, 1));
 
     try {
-      const { playbackUrl } = await uploadVideoInChunks(files.video!, {
-        signal: controller.signal,
-        abortReasonRef,
-        onSessionReady: (id) => {
-          activeUploadIdRef.current = id;
-        },
-        onProgress: (info) => {
-          setChunkStatus(info);
-          setUploadProgress(info.percent);
-        },
-      });
+      const videoFile = files.video!;
+      const fingerprint = buildFileFingerprint(videoFile);
+      let playbackUrl: string;
 
-      activeUploadIdRef.current = null;
+      if (completedVideoRef.current?.fingerprint === fingerprint) {
+        playbackUrl = completedVideoRef.current.playbackUrl;
+        setUploadProgress(99);
+      } else {
+        const res = await uploadVideoInChunks(videoFile, {
+          signal: controller.signal,
+          abortReasonRef,
+          onSessionReady: (id) => {
+            activeUploadIdRef.current = id;
+          },
+          onProgress: (info) => {
+            setChunkStatus(info);
+            setUploadProgress(info.percent);
+          },
+        });
+        playbackUrl = res.playbackUrl;
+        completedVideoRef.current = { fingerprint, playbackUrl };
+        activeUploadIdRef.current = null;
+      }
 
       const formData = new FormData();
       formData.append("playbackUrl", playbackUrl);
@@ -599,7 +620,13 @@ export default function AdminMovieUploadPage() {
                 : "Initializing resumable upload session..."}
             </span>
             {chunkStatus && isUploading && chunkStatus.speedMBps > 0 && (
-              <span>{chunkStatus.speedMBps} MB/s · 100% original quality</span>
+              <span>
+                {chunkStatus.speedMBps} MB/s
+                {chunkStatus.etaSeconds
+                  ? ` · ${formatEta(chunkStatus.etaSeconds)}`
+                  : ""}
+                {" · 100% original quality"}
+              </span>
             )}
           </div>
         </div>
@@ -626,11 +653,25 @@ export default function AdminMovieUploadPage() {
               <FileDropzone
                 label="Movie video *"
                 accept="video/mp4,video/webm,video/x-matroska,video/quicktime"
-                description="MP4 (H.264/AAC recommended), WebM or MKV · up to 25 GB via resumable 10 MB chunks (100% original quality)"
+                description="MP4 (H.264/AAC recommended), WebM or MKV · up to 25 GB via parallel 10 MB resumable chunks (100% original quality)"
                 file={files.video}
                 onChange={(file) => updateFile("video", file)}
                 icon={FileVideo}
               />
+              {files.video &&
+                /\.(mkv|mov)$/i.test(files.video.name) && (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-400" />
+                    <p className="leading-relaxed">
+                      <strong>Compatibility notice:</strong> This{" "}
+                      <code>{files.video.name.split(".").pop()?.toUpperCase()}</code>{" "}
+                      file will upload 100% losslessly, but Chrome/Edge cannot natively
+                      decode some MKV/MOV codecs (e.g. AC3/DTS/HEVC). For universal
+                      in-browser streaming on 10 GB+ movies,{" "}
+                      <strong>MP4 (H.264 + AAC)</strong> is recommended.
+                    </p>
+                  </div>
+                )}
               <div className="grid gap-5 sm:grid-cols-2">
                 <FileDropzone
                   label="Poster *"

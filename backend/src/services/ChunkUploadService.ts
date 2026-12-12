@@ -1,15 +1,24 @@
-// ChunkUploadService — Resumable 10MB chunked video uploads (supports up to 25GB,
-// preserves 100% byte-for-byte original quality, atomic chunk writes, stream assembly).
+// ChunkUploadService — Production-ready resumable 10MB chunked video uploads up to 25GB:
+// - Stores media under UPLOADS_ROOT (configurable outside OneDrive via UPLOAD_DIR)
+// - Disk-space preflight via fs.statfs before accepting large uploads
+// - Single-file random-access offset writes (1x disk usage, safe concurrent chunks)
+// - Instant atomic fs.rename assembly (<10ms even for 10GB+ files)
+// - Optional lossless MP4 faststart (moov atom to front via ffmpeg -c copy if installed)
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { badRequest, notFound } from "../utils/httpError";
 import { UPLOADS_ROOT, VIDEOS_DIR } from "../middlewares/upload";
+
+const execFileAsync = promisify(execFile);
 
 export const TMP_UPLOADS_DIR = path.join(UPLOADS_ROOT, "tmp");
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024 * 1024; // 25 GB
 export const DEFAULT_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB
+const DISK_SAFETY_BUFFER_BYTES = 512 * 1024 * 1024; // 512 MB safety buffer
 const SESSION_TTL_MS = 24 * 3600 * 1000; // 24 hours
 
 const ALLOWED_VIDEO_EXTS = new Set([".mp4", ".webm", ".mkv", ".mov", ".m4v"]);
@@ -21,11 +30,28 @@ interface UploadSessionMeta {
   fileSize: number;
   chunkSize: number;
   totalChunks: number;
+  uploadedChunks: number[];
   createdAt: number;
 }
 
 fs.mkdirSync(TMP_UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(VIDEOS_DIR, { recursive: true });
+
+// Per-session in-memory lock to serialize meta.json updates across concurrent chunk uploads
+const sessionLocks = new Map<string, Promise<unknown>>();
+let cachedFfmpegAvailable: boolean | null = null;
+
+function withSessionLock<T>(uploadId: string, task: () => Promise<T>): Promise<T> {
+  const previous = sessionLocks.get(uploadId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  sessionLocks.set(uploadId, next);
+  void next.finally(() => {
+    if (sessionLocks.get(uploadId) === next) {
+      sessionLocks.delete(uploadId);
+    }
+  });
+  return next;
+}
 
 function safeUploadId(uploadId: string): string {
   if (!/^[a-zA-Z0-9_-]{8,80}$/.test(uploadId)) {
@@ -42,34 +68,100 @@ function metaPath(uploadId: string): string {
   return path.join(sessionDir(uploadId), "meta.json");
 }
 
-function chunkPath(uploadId: string, index: number): string {
-  return path.join(
-    sessionDir(uploadId),
-    `chunk_${String(index).padStart(6, "0")}`,
-  );
+function dataFilePath(uploadId: string): string {
+  return path.join(sessionDir(uploadId), "video.uploading");
 }
 
 async function readMeta(uploadId: string): Promise<UploadSessionMeta> {
   try {
     const raw = await fsp.readFile(metaPath(uploadId), "utf8");
-    return JSON.parse(raw) as UploadSessionMeta;
+    const parsed = JSON.parse(raw) as UploadSessionMeta;
+    if (!Array.isArray(parsed.uploadedChunks)) {
+      parsed.uploadedChunks = [];
+    }
+    return parsed;
   } catch {
     throw notFound("Upload session not found or expired");
   }
 }
 
-async function listUploadedChunkIndices(uploadId: string): Promise<number[]> {
+async function writeMeta(meta: UploadSessionMeta): Promise<void> {
+  const target = metaPath(meta.uploadId);
+  await fsp.writeFile(target, JSON.stringify(meta, null, 2), "utf8");
+}
+
+async function getFreeDiskBytes(): Promise<number | null> {
   try {
-    const entries = await fsp.readdir(sessionDir(uploadId));
-    const indices: number[] = [];
-    for (const name of entries) {
-      const m = /^chunk_(\d{6})$/.exec(name);
-      if (m?.[1]) indices.push(Number(m[1]));
+    const stats = await fsp.statfs(UPLOADS_ROOT);
+    const availableBlocks = Number(stats.bavail || stats.bfree);
+    const blockSize = Number(stats.bsize);
+    if (!Number.isFinite(availableBlocks) || !Number.isFinite(blockSize)) {
+      return null;
     }
-    return indices.sort((a, b) => a - b);
+    return availableBlocks * blockSize;
   } catch {
-    return [];
+    return null;
   }
+}
+
+async function assertDiskSpace(requiredBytes: number): Promise<void> {
+  const freeBytes = await getFreeDiskBytes();
+  if (freeBytes === null) return;
+  if (freeBytes < requiredBytes) {
+    const freeGB = (freeBytes / (1024 * 1024 * 1024)).toFixed(2);
+    const needGB = (requiredBytes / (1024 * 1024 * 1024)).toFixed(2);
+    throw badRequest(
+      `Insufficient disk space in ${UPLOADS_ROOT}: ${freeGB} GB free, need at least ${needGB} GB`,
+    );
+  }
+}
+
+async function isFfmpegAvailable(): Promise<boolean> {
+  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
+  try {
+    await execFileAsync("ffmpeg", ["-version"], { timeout: 3000 });
+    cachedFfmpegAvailable = true;
+  } catch {
+    cachedFfmpegAvailable = false;
+  }
+  return cachedFfmpegAvailable;
+}
+
+/** Optional lossless MP4 remux to move moov atom to the front for instant seeking */
+async function tryLosslessFaststart(
+  filePath: string,
+  fileSize: number,
+): Promise<boolean> {
+  if (!(await isFfmpegAvailable())) return false;
+
+  // Need enough free space for a temporary copy while remuxing
+  const freeBytes = await getFreeDiskBytes();
+  if (freeBytes !== null && freeBytes < fileSize + DISK_SAFETY_BUFFER_BYTES) {
+    return false;
+  }
+
+  const faststartPath = `${filePath}.faststart.mp4`;
+  try {
+    await execFileAsync("ffmpeg", [
+      "-y",
+      "-i",
+      filePath,
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      faststartPath,
+    ]);
+    const stat = await fsp.stat(faststartPath);
+    if (stat.size > 0) {
+      await fsp.rm(filePath, { force: true });
+      await fsp.rename(faststartPath, filePath);
+      return true;
+    }
+  } catch {
+    await fsp.rm(faststartPath, { force: true }).catch(() => undefined);
+  }
+  return false;
 }
 
 /** Remove abandoned temp upload folders older than 24 hours */
@@ -95,18 +187,6 @@ async function cleanupStaleSessions(): Promise<void> {
   } catch {
     // Ignore cleanup errors
   }
-}
-
-function pipeFileIntoStream(
-  srcPath: string,
-  dest: fs.WriteStream,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const reader = fs.createReadStream(srcPath);
-    reader.on("error", reject);
-    reader.on("end", resolve);
-    reader.pipe(dest, { end: false });
-  });
 }
 
 export const ChunkUploadService = {
@@ -144,11 +224,25 @@ export const ChunkUploadService = {
           if (
             meta.fingerprint === input.fingerprint &&
             meta.fileSize === input.fileSize &&
-            meta.chunkSize === chunkSize
+            meta.chunkSize === chunkSize &&
+            fs.existsSync(dataFilePath(meta.uploadId))
           ) {
-            const uploadedChunks = await listUploadedChunkIndices(
-              meta.uploadId,
+            const uploadedChunks = Array.isArray(meta.uploadedChunks)
+              ? [...meta.uploadedChunks].sort((a, b) => a - b)
+              : [];
+            const alreadyWrittenBytes = uploadedChunks.reduce((sum, idx) => {
+              const len =
+                idx === meta.totalChunks - 1
+                  ? meta.fileSize - idx * meta.chunkSize
+                  : meta.chunkSize;
+              return sum + Math.max(0, len);
+            }, 0);
+            const remainingBytes = Math.max(
+              0,
+              meta.fileSize - alreadyWrittenBytes,
             );
+            await assertDiskSpace(remainingBytes + DISK_SAFETY_BUFFER_BYTES);
+
             return {
               uploadId: meta.uploadId,
               chunkSize: meta.chunkSize,
@@ -165,9 +259,16 @@ export const ChunkUploadService = {
       // Ignore directory scan failure
     }
 
+    // Disk-space preflight for a new upload (only 1x disk space needed!)
+    await assertDiskSpace(input.fileSize + DISK_SAFETY_BUFFER_BYTES);
+
     const uploadId = crypto.randomUUID().replace(/-/g, "");
     const dir = sessionDir(uploadId);
     await fsp.mkdir(dir, { recursive: true });
+
+    // Create single target file for in-place random-access offset writes
+    const fh = await fsp.open(dataFilePath(uploadId), "w");
+    await fh.close();
 
     const meta: UploadSessionMeta = {
       uploadId,
@@ -176,9 +277,10 @@ export const ChunkUploadService = {
       fileSize: input.fileSize,
       chunkSize,
       totalChunks,
+      uploadedChunks: [],
       createdAt: Date.now(),
     };
-    await fsp.writeFile(metaPath(uploadId), JSON.stringify(meta, null, 2));
+    await writeMeta(meta);
 
     return {
       uploadId,
@@ -212,90 +314,106 @@ export const ChunkUploadService = {
       );
     }
 
-    // Atomic write: write to .part first, then rename so interrupted writes never corrupt chunks
-    const finalPath = chunkPath(uploadId, chunkIndex);
-    const partPath = `${finalPath}.part`;
-    await fsp.writeFile(partPath, buffer);
-    await fsp.rename(partPath, finalPath);
+    // Write directly to exact byte offset in single backing file (safe across concurrent disjoint chunks)
+    const offset = chunkIndex * meta.chunkSize;
+    const handle = await fsp.open(dataFilePath(uploadId), "r+");
+    try {
+      let bytesWritten = 0;
+      while (bytesWritten < buffer.length) {
+        const res = await handle.write(
+          buffer,
+          bytesWritten,
+          buffer.length - bytesWritten,
+          offset + bytesWritten,
+        );
+        bytesWritten += res.bytesWritten;
+      }
+    } finally {
+      await handle.close();
+    }
 
-    const uploadedChunks = await listUploadedChunkIndices(uploadId);
+    // Atomically record completed chunk index under per-session lock
+    const uploadedCount = await withSessionLock(uploadId, async () => {
+      const latest = await readMeta(uploadId);
+      const set = new Set<number>(latest.uploadedChunks);
+      set.add(chunkIndex);
+      latest.uploadedChunks = Array.from(set).sort((a, b) => a - b);
+      await writeMeta(latest);
+      return latest.uploadedChunks.length;
+    });
+
     return {
       received: true,
       chunkIndex,
-      uploadedCount: uploadedChunks.length,
+      uploadedCount,
       totalChunks: meta.totalChunks,
     };
   },
 
   async getStatus(uploadId: string) {
     const meta = await readMeta(uploadId);
-    const uploadedChunks = await listUploadedChunkIndices(uploadId);
     return {
       uploadId: meta.uploadId,
       fileName: meta.fileName,
       fileSize: meta.fileSize,
       chunkSize: meta.chunkSize,
       totalChunks: meta.totalChunks,
-      uploadedChunks,
+      uploadedChunks: [...meta.uploadedChunks].sort((a, b) => a - b),
     };
   },
 
   async completeSession(uploadId: string, baseUrl: string) {
-    const meta = await readMeta(uploadId);
-    const uploadedChunks = await listUploadedChunkIndices(uploadId);
+    return withSessionLock(uploadId, async () => {
+      const meta = await readMeta(uploadId);
+      const uniqueChunks = new Set<number>(meta.uploadedChunks);
 
-    if (uploadedChunks.length !== meta.totalChunks) {
-      const missingCount = meta.totalChunks - uploadedChunks.length;
-      throw badRequest(
-        `Upload incomplete: ${missingCount} chunk(s) missing. Please resume upload.`,
-      );
-    }
-
-    const rawExt = path.extname(meta.fileName).toLowerCase();
-    const safeExt = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : ".mp4";
-    const finalFilename = `${Date.now()}-${crypto.randomUUID()}${safeExt}`;
-    const finalFilePath = path.join(VIDEOS_DIR, finalFilename);
-
-    await fsp.mkdir(VIDEOS_DIR, { recursive: true });
-    const writeStream = fs.createWriteStream(finalFilePath);
-
-    try {
-      for (let i = 0; i < meta.totalChunks; i++) {
-        await pipeFileIntoStream(chunkPath(uploadId, i), writeStream);
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        writeStream.on("error", reject);
-        writeStream.on("finish", resolve);
-        writeStream.end();
-      });
-
-      // Verify exact byte-for-byte file size matches original file (lossless integrity)
-      const stat = await fsp.stat(finalFilePath);
-      if (stat.size !== meta.fileSize) {
-        await fsp.rm(finalFilePath, { force: true });
+      if (uniqueChunks.size !== meta.totalChunks) {
+        const missingCount = meta.totalChunks - uniqueChunks.size;
         throw badRequest(
-          `Assembled file integrity check failed (${stat.size} != ${meta.fileSize} bytes)`,
+          `Upload incomplete: ${missingCount} chunk(s) missing. Please resume upload.`,
         );
       }
-    } catch (err) {
-      writeStream.destroy();
-      await fsp.rm(finalFilePath, { force: true }).catch(() => undefined);
-      throw err;
-    }
 
-    // Remove temporary chunk folder after successful assembly
-    await fsp.rm(sessionDir(uploadId), { recursive: true, force: true });
+      const srcFile = dataFilePath(uploadId);
+      const stat = await fsp.stat(srcFile).catch(() => null);
+      if (!stat || stat.size !== meta.fileSize) {
+        throw badRequest(
+          `Assembled file integrity check failed (${stat?.size ?? 0} != ${meta.fileSize} bytes)`,
+        );
+      }
 
-    return {
-      filename: finalFilename,
-      fileSize: meta.fileSize,
-      playbackUrl: `${baseUrl}/uploads/videos/${finalFilename}`,
-    };
+      const rawExt = path.extname(meta.fileName).toLowerCase();
+      const safeExt = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : ".mp4";
+      const finalFilename = `${Date.now()}-${crypto.randomUUID()}${safeExt}`;
+      const finalFilePath = path.join(VIDEOS_DIR, finalFilename);
+
+      await fsp.mkdir(VIDEOS_DIR, { recursive: true });
+
+      // Zero-copy instant atomic rename (same volume -> <10ms even for 10GB+ files!)
+      await fsp.rename(srcFile, finalFilePath);
+
+      // Remove temporary session folder immediately
+      await fsp.rm(sessionDir(uploadId), { recursive: true, force: true });
+
+      // Optional lossless MP4 faststart (moves moov atom to front if ffmpeg is installed)
+      const faststarted =
+        safeExt === ".mp4"
+          ? await tryLosslessFaststart(finalFilePath, meta.fileSize)
+          : false;
+
+      return {
+        filename: finalFilename,
+        fileSize: meta.fileSize,
+        faststarted,
+        playbackUrl: `${baseUrl}/uploads/videos/${finalFilename}`,
+      };
+    });
   },
 
   async cancelSession(uploadId: string) {
-    const dir = sessionDir(uploadId);
-    await fsp.rm(dir, { recursive: true, force: true });
+    await withSessionLock(uploadId, async () => {
+      const dir = sessionDir(uploadId);
+      await fsp.rm(dir, { recursive: true, force: true });
+    });
   },
 };

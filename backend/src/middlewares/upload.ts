@@ -2,9 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import multer from "multer";
+import { env } from "../config/env";
 import { badRequest } from "../utils/httpError";
 
-export const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
+export const UPLOADS_ROOT = env.UPLOAD_DIR
+  ? path.resolve(env.UPLOAD_DIR)
+  : path.resolve(process.cwd(), "uploads");
 export const VIDEOS_DIR = path.join(UPLOADS_ROOT, "videos");
 export const IMAGES_DIR = path.join(UPLOADS_ROOT, "images");
 

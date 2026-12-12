@@ -15,5 +15,6 @@ export const env = {
   PORT: Number(process.env.PORT ?? 3000),
   CLIENT_URL: process.env.CLIENT_URL ?? "http://localhost:5173",
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? "",
+  UPLOAD_DIR: process.env.UPLOAD_DIR?.trim() ?? "",
   NODE_ENV: process.env.NODE_ENV ?? "development",
 };
