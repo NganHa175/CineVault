@@ -11,12 +11,12 @@ import type {
   PriceSource,
 } from "@/types";
 import { toast } from "sonner";
+import { uploadVideoInChunks } from "@/lib/chunkedUpload";
 import { getErrorMessage } from "@/services/apiClient";
 import {
   getContentOverview,
   getPricingSettings,
   updateMovieApi,
-  uploadMovieVideoApi,
 } from "@/services/adminService";
 
 function MovieEditorForm({
@@ -86,17 +86,20 @@ function MovieEditorForm({
   async function handleVideoFileSelected(file: File | null) {
     if (!file) return;
     setVideoUploading(true);
-    setVideoUploadPct(5);
+    setVideoUploadPct(1);
     try {
-      const updated = await uploadMovieVideoApi(movie.id, file, (pct) =>
-        setVideoUploadPct(pct),
-      );
-      setForm((f) => ({ ...f, playbackUrl: updated.playbackUrl ?? "" }));
+      const { playbackUrl } = await uploadVideoInChunks(file, {
+        onProgress: (info) => setVideoUploadPct(info.percent),
+      });
+      const updated = await updateMovieApi(movie.id, { playbackUrl });
+      setForm((f) => ({ ...f, playbackUrl: updated.playbackUrl ?? playbackUrl }));
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
       void queryClient.invalidateQueries({ queryKey: ["movies"] });
-      toast.success("Video file uploaded and attached to movie!");
+      toast.success("Video uploaded (100% lossless) and attached to movie!");
     } catch (err) {
-      toast.error(getErrorMessage(err, "Video upload failed"));
+      toast.error(
+        `${getErrorMessage(err, "Video upload interrupted")} — re-select the same file to resume`,
+      );
     } finally {
       setVideoUploading(false);
       setVideoUploadPct(0);

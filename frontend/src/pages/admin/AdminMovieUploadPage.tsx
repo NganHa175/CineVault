@@ -15,15 +15,24 @@ import {
   Image,
   Info,
   Lock,
+  Pause,
+  Play,
   Save,
   Sparkles,
   TrendingUp,
   Upload,
+  WifiOff,
   X,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
+import {
+  cancelChunkUploadSession,
+  uploadVideoInChunks,
+  UploadAbortedError,
+  type ChunkUploadProgress,
+} from "@/lib/chunkedUpload";
 import { formatVND } from "@/lib/format";
 import { getErrorMessage } from "@/services/apiClient";
 import { getPricingSettings, uploadMovieApi } from "@/services/adminService";
@@ -225,7 +234,14 @@ export default function AdminMovieUploadPage() {
 
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [chunkStatus, setChunkStatus] = useState<ChunkUploadProgress | null>(
+    null,
+  );
+  const activeUploadIdRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const abortReasonRef = useRef<"paused" | "cancelled">("paused");
   const [predicting, setPredicting] = useState(false);
   const [prediction, setPrediction] = useState<PopularityPrediction | null>(
     null,
@@ -253,6 +269,8 @@ export default function AdminMovieUploadPage() {
 
   useEffect(() => {
     return () => {
+      abortReasonRef.current = "paused";
+      abortControllerRef.current?.abort();
       if (previewUrlsRef.current.poster) {
         URL.revokeObjectURL(previewUrlsRef.current.poster);
       }
@@ -352,6 +370,26 @@ export default function AdminMovieUploadPage() {
     }
   }
 
+  function handlePauseUpload() {
+    abortReasonRef.current = "paused";
+    abortControllerRef.current?.abort();
+  }
+
+  async function handleCancelUpload() {
+    abortReasonRef.current = "cancelled";
+    abortControllerRef.current?.abort();
+    const id = activeUploadIdRef.current;
+    activeUploadIdRef.current = null;
+    setIsUploading(false);
+    setIsPaused(false);
+    setUploadProgress(0);
+    setChunkStatus(null);
+    if (id) {
+      await cancelChunkUploadSession(id).catch(() => undefined);
+    }
+    toast.info("Upload cancelled and temporary chunks cleared");
+  }
+
   async function handleUpload() {
     const error = validate();
     if (error) {
@@ -359,12 +397,30 @@ export default function AdminMovieUploadPage() {
       return;
     }
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    abortReasonRef.current = "paused";
     setIsUploading(true);
-    setUploadProgress(5);
+    setIsPaused(false);
+    setUploadProgress((prev) => Math.max(prev, 1));
 
     try {
+      const { playbackUrl } = await uploadVideoInChunks(files.video!, {
+        signal: controller.signal,
+        abortReasonRef,
+        onSessionReady: (id) => {
+          activeUploadIdRef.current = id;
+        },
+        onProgress: (info) => {
+          setChunkStatus(info);
+          setUploadProgress(info.percent);
+        },
+      });
+
+      activeUploadIdRef.current = null;
+
       const formData = new FormData();
-      formData.append("video", files.video!);
+      formData.append("playbackUrl", playbackUrl);
       formData.append("poster", files.poster!);
       if (files.backdrop) formData.append("backdrop", files.backdrop);
 
@@ -397,9 +453,7 @@ export default function AdminMovieUploadPage() {
       formData.append("publicationStatus", form.publicationStatus);
       formData.append("isFeatured", String(form.featured));
 
-      const uploadedMovie = await uploadMovieApi(formData, (pct) =>
-        setUploadProgress(pct),
-      );
+      const uploadedMovie = await uploadMovieApi(formData);
       setUploadProgress(100);
 
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
@@ -412,9 +466,20 @@ export default function AdminMovieUploadPage() {
       );
       navigate("/admin/content");
     } catch (err) {
+      if (err instanceof UploadAbortedError && err.reason === "paused") {
+        setIsUploading(false);
+        setIsPaused(true);
+        toast.info("Upload paused — progress saved, click Resume to continue");
+        return;
+      }
+      if (err instanceof UploadAbortedError && err.reason === "cancelled") {
+        return;
+      }
       setIsUploading(false);
-      setUploadProgress(0);
-      toast.error(getErrorMessage(err, "Upload failed"));
+      setIsPaused(true);
+      toast.error(
+        `${getErrorMessage(err, "Upload interrupted")} — click Resume Upload to continue from ${uploadProgress}%`,
+      );
     }
   }
 
@@ -452,30 +517,91 @@ export default function AdminMovieUploadPage() {
             <Save className="h-4 w-4" /> Save Draft
           </Button>
           <Button onClick={handleUpload} disabled={isUploading}>
-            <Upload className="h-4 w-4" /> Upload Movie
+            {isPaused ? (
+              <>
+                <Play className="h-4 w-4" /> Resume Upload
+              </>
+            ) : (
+              <>
+                <Upload className="h-4 w-4" /> Upload Movie
+              </>
+            )}
           </Button>
         </div>
       </div>
 
-      {isUploading && (
+      {(isUploading || isPaused) && (
         <div className="mb-6 rounded-2xl border border-primary/30 bg-primary/5 p-4">
-          <div className="mb-2 flex items-center justify-between text-sm">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
             <div className="flex items-center gap-2 font-semibold text-foreground">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
-              Uploading and saving movie to CineVault database
+              {chunkStatus?.phase === "retrying" ? (
+                <WifiOff className="h-4 w-4 animate-pulse text-amber-400" />
+              ) : (
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    isPaused ? "bg-amber-400" : "animate-pulse bg-primary"
+                  }`}
+                />
+              )}
+              <span>
+                {isPaused
+                  ? "Upload paused — progress saved on server"
+                  : chunkStatus?.statusMessage
+                    ? chunkStatus.statusMessage
+                    : chunkStatus?.resumed
+                      ? "Resumed upload from previous checkpoint"
+                      : "Uploading video in 10 MB lossless chunks"}
+              </span>
             </div>
-            <span className="font-bold text-primary">{uploadProgress}%</span>
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-primary">{uploadProgress}%</span>
+              {isUploading && chunkStatus?.phase !== "assembling" && (
+                <button
+                  type="button"
+                  onClick={handlePauseUpload}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-muted"
+                >
+                  <Pause className="h-3 w-3" /> Pause
+                </button>
+              )}
+              {isPaused && (
+                <button
+                  type="button"
+                  onClick={() => void handleUpload()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                >
+                  <Play className="h-3 w-3" /> Resume
+                </button>
+              )}
+              {chunkStatus?.phase !== "assembling" && (
+                <button
+                  type="button"
+                  onClick={() => void handleCancelUpload()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-semibold text-red-400 hover:bg-muted"
+                >
+                  <X className="h-3 w-3" /> Cancel
+                </button>
+              )}
+            </div>
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-muted">
             <div
-              className="h-full rounded-full bg-primary transition-all duration-300"
+              className={`h-full rounded-full transition-all duration-300 ${
+                isPaused ? "bg-amber-400" : "bg-primary"
+              }`}
               style={{ width: `${uploadProgress}%` }}
             />
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Keep this page open while CineVault prepares the movie for
-            streaming.
-          </p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              {chunkStatus
+                ? `${formatFileSize(chunkStatus.uploadedBytes)} / ${formatFileSize(chunkStatus.totalBytes)} · Chunk ${chunkStatus.completedChunks}/${chunkStatus.totalChunks}`
+                : "Initializing resumable upload session..."}
+            </span>
+            {chunkStatus && isUploading && chunkStatus.speedMBps > 0 && (
+              <span>{chunkStatus.speedMBps} MB/s · 100% original quality</span>
+            )}
+          </div>
         </div>
       )}
 
@@ -499,8 +625,8 @@ export default function AdminMovieUploadPage() {
             <div className="space-y-5">
               <FileDropzone
                 label="Movie video *"
-                accept="video/mp4,video/webm,video/x-matroska"
-                description="MP4, WebM or MKV · recommended 1080p or higher"
+                accept="video/mp4,video/webm,video/x-matroska,video/quicktime"
+                description="MP4 (H.264/AAC recommended), WebM or MKV · up to 25 GB via resumable 10 MB chunks (100% original quality)"
                 file={files.video}
                 onChange={(file) => updateFile("video", file)}
                 icon={FileVideo}

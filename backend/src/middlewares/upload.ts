@@ -61,7 +61,7 @@ const uploader = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: 2 * 1024 * 1024 * 1024, // up to 2GB per video file
+    fileSize: 25 * 1024 * 1024 * 1024, // up to 25GB fallback limit
   },
 });
 

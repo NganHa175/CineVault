@@ -1,15 +1,29 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { AdminController } from "../controllers/AdminController";
 import { requireAuth } from "../middlewares/auth";
 import { requireAdmin } from "../middlewares/requireAdmin";
 import { uploadMovieMedia, uploadSingleVideo } from "../middlewares/upload";
 
 const router = Router();
+const rawChunkParser = express.raw({
+  type: "application/octet-stream",
+  limit: "25mb",
+});
 
 router.use(requireAuth, requireAdmin);
 
 router.get("/dashboard", AdminController.dashboard);
 router.get("/content", AdminController.listContent);
+router.post("/uploads/init", AdminController.initChunkUpload);
+router.put(
+  "/uploads/:uploadId/chunks/:chunkIndex",
+  rawChunkParser,
+  AdminController.uploadChunk,
+);
+router.get("/uploads/:uploadId/status", AdminController.chunkUploadStatus);
+router.post("/uploads/:uploadId/complete", AdminController.completeChunkUpload);
+router.delete("/uploads/:uploadId", AdminController.cancelChunkUpload);
+
 router.post("/movies", AdminController.createMovie);
 router.post("/movies/upload", uploadMovieMedia, AdminController.uploadMovie);
 router.post("/movies/predict", AdminController.predictMovie);

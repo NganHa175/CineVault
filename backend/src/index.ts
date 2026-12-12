@@ -9,10 +9,13 @@ async function main() {
   // Kết nối database ngay khi khởi động để phát hiện lỗi sớm
   await prisma.$connect();
 
-  app.listen(env.PORT, () => {
+  const server = app.listen(env.PORT, () => {
     console.log("✅ CineVault API đang chạy tại http://localhost:" + env.PORT);
     console.log("   Health check: http://localhost:" + env.PORT + "/health");
   });
+  // Disable HTTP request timeouts so large video uploads and chunk assembly never drop mid-stream
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
 }
 
 main().catch((err) => {

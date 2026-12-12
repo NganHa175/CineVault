@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { AdminService } from "../services/AdminService";
+import { ChunkUploadService } from "../services/ChunkUploadService";
 import { RecommendationService } from "../services/RecommendationService";
 import { badRequest } from "../utils/httpError";
 import { parse } from "../utils/validate";
@@ -80,6 +81,13 @@ const predictMovieSchema = z.object({
   keywords: z.array(z.string().trim().min(1)).optional(),
 });
 
+const initChunkUploadSchema = z.object({
+  fingerprint: z.string().trim().min(3).max(200),
+  fileName: z.string().trim().min(1).max(300),
+  fileSize: z.number().int().positive(),
+  chunkSize: z.number().int().positive().optional(),
+});
+
 const adjustWalletSchema = z.object({
   userId: z.string().trim().min(1),
   direction: z.enum(["increase", "decrease"]),
@@ -119,17 +127,25 @@ export const AdminController = {
     };
 
     try {
-      if (!videoFile) throw badRequest("Movie video file is required");
+      const body = req.body as Record<string, unknown>;
+      const preUploadedPlaybackUrl =
+        typeof body.playbackUrl === "string" && body.playbackUrl.trim()
+          ? body.playbackUrl.trim()
+          : undefined;
+
+      if (!videoFile && !preUploadedPlaybackUrl) {
+        throw badRequest("Movie video file is required");
+      }
       if (!posterFile) throw badRequest("Poster image file is required");
 
       const baseUrl = `${req.protocol}://${req.get("host")}`;
-      const playbackUrl = `${baseUrl}/uploads/videos/${videoFile.filename}`;
+      const playbackUrl = videoFile
+        ? `${baseUrl}/uploads/videos/${videoFile.filename}`
+        : preUploadedPlaybackUrl!;
       const posterUrl = `${baseUrl}/uploads/images/${posterFile.filename}`;
       const backdropUrl = backdropFile
         ? `${baseUrl}/uploads/images/${backdropFile.filename}`
         : undefined;
-
-      const body = req.body as Record<string, unknown>;
       let genres: string[] = [];
       if (typeof body.genres === "string") {
         try {
@@ -197,6 +213,48 @@ export const AdminController = {
       cleanupFiles();
       throw err;
     }
+  },
+
+  async initChunkUpload(req: Request, res: Response) {
+    const data = parse(initChunkUploadSchema, req.body);
+    const session = await ChunkUploadService.initSession(data);
+    res.json(session);
+  },
+
+  async uploadChunk(req: Request, res: Response) {
+    const uploadId = req.params.uploadId as string;
+    const chunkIndex = Number(req.params.chunkIndex);
+    const buffer = req.body as Buffer;
+    if (!Buffer.isBuffer(buffer)) {
+      throw badRequest("Chunk body must be binary (application/octet-stream)");
+    }
+    const result = await ChunkUploadService.saveChunk(
+      uploadId,
+      chunkIndex,
+      buffer,
+    );
+    res.json(result);
+  },
+
+  async chunkUploadStatus(req: Request, res: Response) {
+    const status = await ChunkUploadService.getStatus(
+      req.params.uploadId as string,
+    );
+    res.json(status);
+  },
+
+  async completeChunkUpload(req: Request, res: Response) {
+    const baseUrl = `${req.protocol}://${req.get("host")}`;
+    const result = await ChunkUploadService.completeSession(
+      req.params.uploadId as string,
+      baseUrl,
+    );
+    res.json({ message: "Video assembled and verified", ...result });
+  },
+
+  async cancelChunkUpload(req: Request, res: Response) {
+    await ChunkUploadService.cancelSession(req.params.uploadId as string);
+    res.json({ message: "Upload session cancelled" });
   },
 
   async uploadMovieVideo(req: Request, res: Response) {

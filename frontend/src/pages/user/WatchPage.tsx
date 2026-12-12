@@ -177,6 +177,7 @@ function WatchPageContent({
   const hasRealVideo = Boolean(watchable && resolvedVideoUrl);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(75);
   const [progress, setProgress] = useState(() =>
@@ -263,6 +264,21 @@ function WatchPageContent({
     if (!video) return;
     video.playbackRate = playbackSpeed;
   }, [playbackSpeed, hasRealVideo]);
+
+  // Auto-recover video stream at the last watched second after a transient network drop
+  useEffect(() => {
+    if (!hasRealVideo) return;
+    function handleOnline() {
+      const video = videoRef.current;
+      if (!video || !isBuffering) return;
+      const resumeAt = progressRef.current;
+      video.load();
+      video.currentTime = resumeAt;
+      void video.play().catch(() => undefined);
+    }
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [hasRealVideo, isBuffering]);
 
   const togglePlay = useCallback(() => {
     if (hasRealVideo && videoRef.current) {
@@ -535,9 +551,16 @@ function WatchPageContent({
                       persistProgress(sec);
                     }
                   }}
-                  onPlay={() => setIsPlaying(true)}
+                  onPlay={() => {
+                    setIsPlaying(true);
+                    setIsBuffering(false);
+                  }}
+                  onPlaying={() => setIsBuffering(false)}
+                  onWaiting={() => setIsBuffering(true)}
+                  onStalled={() => setIsBuffering(true)}
                   onPause={() => {
                     setIsPlaying(false);
+                    setIsBuffering(false);
                     if (videoRef.current) {
                       persistProgress(videoRef.current.currentTime);
                     }
@@ -602,6 +625,12 @@ function WatchPageContent({
                   </div>
 
                   {/* Center play/pause */}
+                  {hasRealVideo && isBuffering && (
+                    <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-medium text-white backdrop-blur-md">
+                      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+                      Buffering / reconnecting stream...
+                    </div>
+                  )}
                   <button
                     type="button"
                     aria-label={isPlaying ? "Pause" : "Play"}
