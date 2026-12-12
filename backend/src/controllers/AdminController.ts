@@ -138,13 +138,12 @@ export const AdminController = {
       }
       if (!posterFile) throw badRequest("Poster image file is required");
 
-      const baseUrl = `${req.protocol}://${req.get("host")}`;
       const playbackUrl = videoFile
-        ? `${baseUrl}/uploads/videos/${videoFile.filename}`
+        ? `/uploads/videos/${videoFile.filename}`
         : preUploadedPlaybackUrl!;
-      const posterUrl = `${baseUrl}/uploads/images/${posterFile.filename}`;
+      const posterUrl = `/uploads/images/${posterFile.filename}`;
       const backdropUrl = backdropFile
-        ? `${baseUrl}/uploads/images/${backdropFile.filename}`
+        ? `/uploads/images/${backdropFile.filename}`
         : undefined;
       let genres: string[] = [];
       if (typeof body.genres === "string") {
@@ -244,10 +243,8 @@ export const AdminController = {
   },
 
   async completeChunkUpload(req: Request, res: Response) {
-    const baseUrl = `${req.protocol}://${req.get("host")}`;
     const result = await ChunkUploadService.completeSession(
       req.params.uploadId as string,
-      baseUrl,
     );
     res.json({ message: "Video assembled and verified", ...result });
   },
@@ -261,8 +258,7 @@ export const AdminController = {
     const videoFile = req.file;
     if (!videoFile) throw badRequest("Video file is required");
 
-    const baseUrl = `${req.protocol}://${req.get("host")}`;
-    const playbackUrl = `${baseUrl}/uploads/videos/${videoFile.filename}`;
+    const playbackUrl = `/uploads/videos/${videoFile.filename}`;
 
     try {
       const movie = await AdminService.updateMovie(req.params.id as string, {

@@ -59,6 +59,19 @@ export function resolvePriceSourceLabel(
   return "PRESET_1";
 }
 
+const LOCAL_UPLOAD_URL_RE =
+  /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/uploads\/.+)$/i;
+
+export function normalizeMediaUrl(
+  url: string | null | undefined,
+): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  const match = LOCAL_UPLOAD_URL_RE.exec(trimmed);
+  return match?.[1] ?? trimmed;
+}
+
 function parseCast(value: unknown): CastMember[] {
   return Array.isArray(value) ? (value as CastMember[]) : [];
 }
@@ -78,8 +91,8 @@ export function mapMovie(
     title: m.title,
     originalTitle: m.originalTitle ?? undefined,
     overview: m.overview,
-    posterUrl: m.posterUrl,
-    backdropUrl: m.backdropUrl ?? undefined,
+    posterUrl: normalizeMediaUrl(m.posterUrl) ?? m.posterUrl,
+    backdropUrl: normalizeMediaUrl(m.backdropUrl),
     genres: m.genres,
     releaseYear: m.releaseYear,
     runtimeMinutes: m.runtimeMinutes,
@@ -88,7 +101,7 @@ export function mapMovie(
     voteAverage: m.voteAverage,
     popularity: m.popularity,
     trailerYoutubeId: m.trailerYoutubeId ?? undefined,
-    playbackUrl: m.playbackUrl ?? undefined,
+    playbackUrl: normalizeMediaUrl(m.playbackUrl),
     publicationStatus: m.publicationStatus,
     accessMode: access.accessMode,
     priceSource,

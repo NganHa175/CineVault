@@ -97,9 +97,16 @@ function resolveMediaUrl(url?: string): string | undefined {
   if (!url) return undefined;
   const trimmed = url.trim();
   if (!trimmed) return undefined;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  const origin = API_BASE_URL.replace(/\/api\/?$/, "");
-  return `${origin}${trimmed.startsWith("/") ? "" : "/"}${trimmed}`;
+  const localMatch =
+    /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/uploads\/.+)$/i.exec(
+      trimmed,
+    );
+  const normalized = localMatch?.[1] ?? trimmed;
+  if (/^https?:\/\//i.test(normalized)) return normalized;
+  const origin = /^https?:\/\//i.test(API_BASE_URL)
+    ? API_BASE_URL.replace(/\/api\/?$/, "")
+    : "";
+  return `${origin}${normalized.startsWith("/") ? "" : "/"}${normalized}`;
 }
 
 function formatTime(seconds: number) {

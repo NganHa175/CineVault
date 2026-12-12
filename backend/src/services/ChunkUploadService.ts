@@ -362,7 +362,7 @@ export const ChunkUploadService = {
     };
   },
 
-  async completeSession(uploadId: string, baseUrl: string) {
+  async completeSession(uploadId: string) {
     return withSessionLock(uploadId, async () => {
       const meta = await readMeta(uploadId);
       const uniqueChunks = new Set<number>(meta.uploadedChunks);
@@ -405,7 +405,7 @@ export const ChunkUploadService = {
         filename: finalFilename,
         fileSize: meta.fileSize,
         faststarted,
-        playbackUrl: `${baseUrl}/uploads/videos/${finalFilename}`,
+        playbackUrl: `/uploads/videos/${finalFilename}`,
       };
     });
   },
