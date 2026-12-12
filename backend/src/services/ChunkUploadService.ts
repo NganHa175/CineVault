@@ -39,7 +39,9 @@ fs.mkdirSync(VIDEOS_DIR, { recursive: true });
 
 // Per-session in-memory lock to serialize meta.json updates across concurrent chunk uploads
 const sessionLocks = new Map<string, Promise<unknown>>();
-let cachedFfmpegAvailable: boolean | null = null;
+const BROWSER_AUDIO_CODECS = new Set(["aac", "mp3", "opus"]);
+let cachedFfmpegPath: string | null | undefined;
+let cachedFfprobePath: string | null | undefined;
 
 function withSessionLock<T>(uploadId: string, task: () => Promise<T>): Promise<T> {
   const previous = sessionLocks.get(uploadId) ?? Promise.resolve();
@@ -116,52 +118,185 @@ async function assertDiskSpace(requiredBytes: number): Promise<void> {
   }
 }
 
-async function isFfmpegAvailable(): Promise<boolean> {
-  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
-  try {
-    await execFileAsync("ffmpeg", ["-version"], { timeout: 3000 });
-    cachedFfmpegAvailable = true;
-  } catch {
-    cachedFfmpegAvailable = false;
+async function resolveBinary(
+  envVar: string,
+  exeName: string,
+): Promise<string | null> {
+  const candidates = [
+    process.env[envVar]?.trim(),
+    path.resolve(UPLOADS_ROOT, "..", "bin", `${exeName}.exe`),
+    path.resolve(UPLOADS_ROOT, "..", "bin", exeName),
+    exeName,
+  ].filter((c): c is string => Boolean(c));
+
+  for (const candidate of candidates) {
+    try {
+      await execFileAsync(candidate, ["-version"], { timeout: 3000 });
+      return candidate;
+    } catch {
+      // Try next candidate
+    }
   }
-  return cachedFfmpegAvailable;
+  return null;
 }
 
-/** Optional lossless MP4 remux to move moov atom to the front for instant seeking */
-async function tryLosslessFaststart(
-  filePath: string,
-  fileSize: number,
-): Promise<boolean> {
-  if (!(await isFfmpegAvailable())) return false;
+async function getFfmpegPath(): Promise<string | null> {
+  if (cachedFfmpegPath !== undefined) return cachedFfmpegPath;
+  cachedFfmpegPath = await resolveBinary("FFMPEG_PATH", "ffmpeg");
+  return cachedFfmpegPath;
+}
 
-  // Need enough free space for a temporary copy while remuxing
+async function getFfprobePath(): Promise<string | null> {
+  if (cachedFfprobePath !== undefined) return cachedFfprobePath;
+  cachedFfprobePath = await resolveBinary("FFPROBE_PATH", "ffprobe");
+  return cachedFfprobePath;
+}
+
+interface MediaProbe {
+  videoCodec?: string;
+  audioCodec?: string;
+}
+
+async function probeMediaStreams(filePath: string): Promise<MediaProbe | null> {
+  const ffprobe = await getFfprobePath();
+  if (!ffprobe) return null;
+  try {
+    const { stdout } = await execFileAsync(
+      ffprobe,
+      [
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_streams",
+        filePath,
+      ],
+      { timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
+    );
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{ codec_type?: string; codec_name?: string }>;
+    };
+    const streams = parsed.streams ?? [];
+    const videoStream = streams.find((s) => s.codec_type === "video");
+    const audioStream = streams.find((s) => s.codec_type === "audio");
+    const probe: MediaProbe = {};
+    if (videoStream?.codec_name) {
+      probe.videoCodec = videoStream.codec_name.toLowerCase();
+    }
+    if (audioStream?.codec_name) {
+      probe.audioCodec = audioStream.codec_name.toLowerCase();
+    }
+    return probe;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensures uploaded videos play smoothly with full audio in HTML5 browsers:
+ * - Video stream is ALWAYS copied losslessly (-c:v copy) with zero re-encoding.
+ * - If container is MKV/MOV or audio is Dolby E-AC3/AC3/DTS/TrueHD/FLAC, remuxes
+ *   to MP4 + AAC 192k stereo + faststart so Chrome/Edge/Safari/Firefox play with sound.
+ * - If already MP4 with AAC/MP3/Opus audio, applies lossless +faststart only.
+ */
+async function prepareBrowserCompatibleMedia(
+  filePath: string,
+  filename: string,
+  fileSize: number,
+  ext: string,
+): Promise<{
+  finalFilename: string;
+  fileSize: number;
+  faststarted: boolean;
+  audioTranscoded: boolean;
+}> {
+  const fallback = {
+    finalFilename: filename,
+    fileSize,
+    faststarted: false,
+    audioTranscoded: false,
+  };
+
+  const ffmpeg = await getFfmpegPath();
+  if (!ffmpeg) return fallback;
+
+  const probe = await probeMediaStreams(filePath);
+  if (!probe || !probe.videoCodec) {
+    // Non-media or unreadable file -> keep original bytes untouched
+    return fallback;
+  }
+
+  const needsAudioTranscode = Boolean(
+    probe.audioCodec && !BROWSER_AUDIO_CODECS.has(probe.audioCodec),
+  );
+  const needsMp4Remux = ext === ".mkv" || ext === ".mov";
+  const isMp4 = ext === ".mp4" || ext === ".m4v";
+
+  if (!needsAudioTranscode && !needsMp4Remux && !isMp4) {
+    return fallback;
+  }
+
+  // Need enough free space for temporary output while remuxing
   const freeBytes = await getFreeDiskBytes();
   if (freeBytes !== null && freeBytes < fileSize + DISK_SAFETY_BUFFER_BYTES) {
-    return false;
+    return fallback;
   }
 
-  const faststartPath = `${filePath}.faststart.mp4`;
+  const targetFilename =
+    needsMp4Remux ? `${path.parse(filename).name}.mp4` : filename;
+  const targetPath = path.join(VIDEOS_DIR, targetFilename);
+  const tempOutputPath = `${targetPath}.remux.mp4`;
+
+  const ffmpegArgs =
+    needsAudioTranscode || needsMp4Remux
+      ? [
+          "-y",
+          "-i",
+          filePath,
+          "-map",
+          "0:v:0",
+          "-map",
+          "0:a:0?",
+          "-c:v",
+          "copy",
+          ...(needsAudioTranscode
+            ? ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+            : ["-c:a", "copy"]),
+          "-movflags",
+          "+faststart",
+          tempOutputPath,
+        ]
+      : [
+          "-y",
+          "-i",
+          filePath,
+          "-c",
+          "copy",
+          "-movflags",
+          "+faststart",
+          tempOutputPath,
+        ];
+
   try {
-    await execFileAsync("ffmpeg", [
-      "-y",
-      "-i",
-      filePath,
-      "-c",
-      "copy",
-      "-movflags",
-      "+faststart",
-      faststartPath,
-    ]);
-    const stat = await fsp.stat(faststartPath);
+    await execFileAsync(ffmpeg, ffmpegArgs, {
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const stat = await fsp.stat(tempOutputPath);
     if (stat.size > 0) {
       await fsp.rm(filePath, { force: true });
-      await fsp.rename(faststartPath, filePath);
-      return true;
+      await fsp.rename(tempOutputPath, targetPath);
+      return {
+        finalFilename: targetFilename,
+        fileSize: stat.size,
+        faststarted: true,
+        audioTranscoded: needsAudioTranscode,
+      };
     }
   } catch {
-    await fsp.rm(faststartPath, { force: true }).catch(() => undefined);
+    await fsp.rm(tempOutputPath, { force: true }).catch(() => undefined);
   }
-  return false;
+
+  return fallback;
 }
 
 /** Remove abandoned temp upload folders older than 24 hours */
@@ -395,17 +530,20 @@ export const ChunkUploadService = {
       // Remove temporary session folder immediately
       await fsp.rm(sessionDir(uploadId), { recursive: true, force: true });
 
-      // Optional lossless MP4 faststart (moves moov atom to front if ffmpeg is installed)
-      const faststarted =
-        safeExt === ".mp4"
-          ? await tryLosslessFaststart(finalFilePath, meta.fileSize)
-          : false;
+      // Ensure browser-compatible MP4 container + AAC audio (lossless video copy) + faststart
+      const prepared = await prepareBrowserCompatibleMedia(
+        finalFilePath,
+        finalFilename,
+        meta.fileSize,
+        safeExt,
+      );
 
       return {
-        filename: finalFilename,
-        fileSize: meta.fileSize,
-        faststarted,
-        playbackUrl: `/uploads/videos/${finalFilename}`,
+        filename: prepared.finalFilename,
+        fileSize: prepared.fileSize,
+        faststarted: prepared.faststarted,
+        audioTranscoded: prepared.audioTranscoded,
+        playbackUrl: `/uploads/videos/${prepared.finalFilename}`,
       };
     });
   },
