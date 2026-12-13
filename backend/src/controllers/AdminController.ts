@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AdminService } from "../services/AdminService";
 import { ChunkUploadService } from "../services/ChunkUploadService";
 import { RecommendationService } from "../services/RecommendationService";
+import { StorageService } from "../services/StorageService";
 import { badRequest } from "../utils/httpError";
 import { parse } from "../utils/validate";
 
@@ -118,11 +119,16 @@ export const AdminController = {
     const posterFile = filesMap.poster?.[0];
     const backdropFile = filesMap.backdrop?.[0];
 
+    const uploadedS3Keys: string[] = [];
+
     const cleanupFiles = () => {
       for (const f of [videoFile, posterFile, backdropFile]) {
         if (f?.path && fs.existsSync(f.path)) {
           fs.unlink(f.path, () => undefined);
         }
+      }
+      for (const key of uploadedS3Keys) {
+        void StorageService.deleteObject(key).catch(() => undefined);
       }
     };
 
@@ -137,6 +143,28 @@ export const AdminController = {
         throw badRequest("Movie video file is required");
       }
       if (!posterFile) throw badRequest("Poster image file is required");
+
+      // Stream uploaded poster/backdrop/video files to S3-compatible Object Storage when enabled
+      if (StorageService.isS3Enabled()) {
+        const posterKey = `images/${posterFile.filename}`;
+        await StorageService.uploadFile(posterFile.path, posterKey, posterFile.mimetype);
+        uploadedS3Keys.push(posterKey);
+        fs.unlink(posterFile.path, () => undefined);
+
+        if (backdropFile) {
+          const backdropKey = `images/${backdropFile.filename}`;
+          await StorageService.uploadFile(backdropFile.path, backdropKey, backdropFile.mimetype);
+          uploadedS3Keys.push(backdropKey);
+          fs.unlink(backdropFile.path, () => undefined);
+        }
+
+        if (videoFile) {
+          const videoKey = `videos/${videoFile.filename}`;
+          await StorageService.uploadFile(videoFile.path, videoKey, videoFile.mimetype);
+          uploadedS3Keys.push(videoKey);
+          fs.unlink(videoFile.path, () => undefined);
+        }
+      }
 
       const playbackUrl = videoFile
         ? `/uploads/videos/${videoFile.filename}`
@@ -258,9 +286,16 @@ export const AdminController = {
     const videoFile = req.file;
     if (!videoFile) throw badRequest("Video file is required");
 
-    const playbackUrl = `/uploads/videos/${videoFile.filename}`;
+    const videoKey = `videos/${videoFile.filename}`;
+    const playbackUrl = `/uploads/${videoKey}`;
+    let uploadedToS3 = false;
 
     try {
+      if (StorageService.isS3Enabled()) {
+        await StorageService.uploadFile(videoFile.path, videoKey, videoFile.mimetype);
+        uploadedToS3 = true;
+        fs.unlink(videoFile.path, () => undefined);
+      }
       const movie = await AdminService.updateMovie(req.params.id as string, {
         playbackUrl,
       });
@@ -268,6 +303,9 @@ export const AdminController = {
     } catch (err) {
       if (fs.existsSync(videoFile.path)) {
         fs.unlink(videoFile.path, () => undefined);
+      }
+      if (uploadedToS3) {
+        void StorageService.deleteObject(videoKey).catch(() => undefined);
       }
       throw err;
     }

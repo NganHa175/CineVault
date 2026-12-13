@@ -12,6 +12,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { badRequest, notFound } from "../utils/httpError";
 import { UPLOADS_ROOT, VIDEOS_DIR } from "../middlewares/upload";
+import { StorageService } from "./StorageService";
 
 const execFileAsync = promisify(execFile);
 
@@ -538,11 +539,22 @@ export const ChunkUploadService = {
         safeExt,
       );
 
+      // Persist final media into S3-compatible Object Storage (RustFS / MinIO / AWS S3 / R2)
+      const preparedPath = path.join(VIDEOS_DIR, prepared.finalFilename);
+      if (StorageService.isS3Enabled()) {
+        await StorageService.uploadFile(
+          preparedPath,
+          `videos/${prepared.finalFilename}`,
+        );
+        await fsp.rm(preparedPath, { force: true });
+      }
+
       return {
         filename: prepared.finalFilename,
         fileSize: prepared.fileSize,
         faststarted: prepared.faststarted,
         audioTranscoded: prepared.audioTranscoded,
+        storage: StorageService.isS3Enabled() ? "s3" : "local",
         playbackUrl: `/uploads/videos/${prepared.finalFilename}`,
       };
     });

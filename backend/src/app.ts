@@ -7,6 +7,7 @@ import { env } from "./config/env";
 import { errorHandler } from "./middlewares/errorHandler";
 import { UPLOADS_ROOT } from "./middlewares/upload";
 import { apiRouter } from "./routes";
+import { StorageService } from "./services/StorageService";
 
 const FRONTEND_DIST_DIR = path.resolve(
   __dirname,
@@ -31,7 +32,32 @@ export function createApp() {
   app.use(cors({ origin: allowedOrigins, credentials: true }));
   app.use(express.json({ limit: "10mb" }));
 
-  // Serve uploaded movie videos (with HTTP Range 206 seeking) & poster/backdrop images
+  // Serve uploaded movie videos (with HTTP Range 206 seeking) & poster/backdrop images.
+  // When STORAGE_DRIVER="s3", stream directly from S3-compatible object storage (RustFS/MinIO/R2)
+  // with transparent fallback to local disk if an object is not in S3 yet.
+  app.use("/uploads", async (req, res, next) => {
+    if (
+      !StorageService.isS3Enabled() ||
+      (req.method !== "GET" && req.method !== "HEAD")
+    ) {
+      return next();
+    }
+
+    const rawPath = decodeURIComponent(req.path).replace(/^\/+/, "");
+    if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
+      return res.status(400).json({ message: "Invalid media path" });
+    }
+
+    try {
+      const served = await StorageService.streamToResponse(rawPath, req, res);
+      if (!served) {
+        return next();
+      }
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.use(
     "/uploads",
     express.static(UPLOADS_ROOT, {
@@ -53,7 +79,17 @@ export function createApp() {
   );
 
   app.get("/health", (_req, res) => {
-    res.json({ status: "ok", service: "CineVault API" });
+    res.json({
+      status: "ok",
+      service: "CineVault API",
+      storage: StorageService.isS3Enabled()
+        ? {
+            driver: "s3",
+            endpoint: StorageService.getEndpoint(),
+            bucket: StorageService.getBucket(),
+          }
+        : { driver: "local" },
+    });
   });
 
   app.use("/api", apiRouter);
