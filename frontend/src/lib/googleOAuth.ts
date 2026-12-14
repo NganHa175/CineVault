@@ -29,7 +29,15 @@ declare global {
 
 let gisScriptPromise: Promise<void> | null = null;
 
-function loadGoogleIdentityScript(): Promise<void> {
+export function getGoogleClientId(): string {
+  return (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? "";
+}
+
+export function isGoogleOAuthConfigured(): boolean {
+  return Boolean(getGoogleClientId());
+}
+
+export function loadGoogleIdentityScript(): Promise<void> {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
   if (gisScriptPromise) return gisScriptPromise;
 
@@ -38,10 +46,17 @@ function loadGoogleIdentityScript(): Promise<void> {
       'script[src="https://accounts.google.com/gsi/client"]',
     );
     if (existing) {
+      if (window.google?.accounts?.oauth2) {
+        resolve();
+        return;
+      }
       existing.addEventListener("load", () => resolve(), { once: true });
       existing.addEventListener(
         "error",
-        () => reject(new Error("Failed to load Google Sign-In script")),
+        () => {
+          gisScriptPromise = null;
+          reject(new Error("Failed to load Google Sign-In script"));
+        },
         { once: true },
       );
       return;
@@ -62,27 +77,12 @@ function loadGoogleIdentityScript(): Promise<void> {
   return gisScriptPromise;
 }
 
-export function getGoogleClientId(): string {
-  return (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? "";
-}
-
-export async function requestGoogleAccessToken(): Promise<string> {
-  const clientId = getGoogleClientId();
-  if (!clientId) {
-    throw new Error(
-      "VITE_GOOGLE_CLIENT_ID is not configured in frontend/.env yet. Use email/Gmail registration or add your Google OAuth Client ID.",
-    );
-  }
-
-  await loadGoogleIdentityScript();
-
-  const oauth2 = window.google?.accounts?.oauth2;
-  if (!oauth2) {
-    throw new Error("Google Identity Services is unavailable");
-  }
-
+function openTokenPopup(
+  oauth2: NonNullable<NonNullable<Window["google"]>["accounts"]>["oauth2"],
+  clientId: string,
+): Promise<string> {
   return new Promise<string>((resolve, reject) => {
-    const tokenClient = oauth2.initTokenClient({
+    const tokenClient = oauth2!.initTokenClient({
       client_id: clientId,
       scope: "openid email profile",
       callback: (response) => {
@@ -105,4 +105,26 @@ export async function requestGoogleAccessToken(): Promise<string> {
 
     tokenClient.requestAccessToken({ prompt: "select_account" });
   });
+}
+
+export async function requestGoogleAccessToken(): Promise<string> {
+  const clientId = getGoogleClientId();
+  if (!clientId) {
+    throw new Error("Google Sign-In is not configured.");
+  }
+
+  // Fast synchronous path when preloaded — preserves user gesture for popup blockers
+  const readyOauth2 = window.google?.accounts?.oauth2;
+  if (readyOauth2) {
+    return openTokenPopup(readyOauth2, clientId);
+  }
+
+  await loadGoogleIdentityScript();
+
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    throw new Error("Google Identity Services is unavailable");
+  }
+
+  return openTokenPopup(oauth2, clientId);
 }

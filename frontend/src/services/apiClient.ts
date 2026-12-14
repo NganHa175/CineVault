@@ -30,6 +30,34 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+export const SESSION_ENDED_EVENT = "cinevault:session-ended";
+
+/** True when the server says the session itself is no longer valid (expired token or locked account). */
+export function isSessionEndedError(error: unknown): boolean {
+  if (!axios.isAxiosError(error) || !error.response) return false;
+  const { status, data } = error.response;
+  const code = (data as { code?: string } | undefined)?.code;
+  return status === 401 || (status === 403 && code === "ACCOUNT_LOCKED");
+}
+
+// Expired token / locked account mid-session → clear token and notify AuthProvider to sign out.
+// Network errors, timeouts and 5xx do NOT end the session.
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error: unknown) => {
+    if (isSessionEndedError(error) && getAuthToken()) {
+      const message = axios.isAxiosError(error)
+        ? (error.response?.data as { message?: string } | undefined)?.message
+        : undefined;
+      clearAuthToken();
+      window.dispatchEvent(
+        new CustomEvent(SESSION_ENDED_EVENT, { detail: { message } }),
+      );
+    }
+    return Promise.reject(error);
+  },
+);
+
 export function getErrorMessage(
   error: unknown,
   fallback = "Something went wrong. Please try again.",

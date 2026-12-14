@@ -189,6 +189,10 @@ export const StorageService = {
     const rangeHeader =
       typeof req.headers.range === "string" ? req.headers.range : undefined;
 
+    const cacheControl = objectKey.startsWith("videos/")
+      ? "private, no-store"
+      : "public, max-age=86400";
+
     try {
       if (req.method === "HEAD") {
         const head = await client.send(
@@ -197,7 +201,7 @@ export const StorageService = {
         res.status(200);
         res.setHeader("Accept-Ranges", "bytes");
         res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.setHeader("Cache-Control", cacheControl);
         res.setHeader(
           "Content-Type",
           head.ContentType || getMimeTypeForFilename(objectKey),
@@ -221,7 +225,7 @@ export const StorageService = {
       res.status(isPartial ? 206 : 200);
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("Cache-Control", cacheControl);
       res.setHeader(
         "Content-Type",
         data.ContentType || getMimeTypeForFilename(objectKey),

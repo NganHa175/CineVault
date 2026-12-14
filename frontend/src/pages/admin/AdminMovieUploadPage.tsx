@@ -215,6 +215,47 @@ function FileDropzone({
   );
 }
 
+const MOVIE_UPLOAD_DRAFT_KEY = "cinevault_movie_upload_draft";
+
+interface SavedUploadDraft {
+  form: {
+    title: string;
+    originalTitle: string;
+    overview: string;
+    releaseYear: string;
+    runtimeMinutes: string;
+    director: string;
+    cast: string;
+    trailerUrl: string;
+    accessMode: AccessMode;
+    priceSource: PriceSource;
+    customPrice: string;
+    unlockDurationHours: string;
+    publicationStatus: PublicationStatus;
+    featured: boolean;
+  };
+  selectedGenres: string[];
+}
+
+function loadSavedUploadDraft(): SavedUploadDraft | null {
+  try {
+    const raw = localStorage.getItem(MOVIE_UPLOAD_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedUploadDraft>;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.form &&
+      Array.isArray(parsed.selectedGenres)
+    ) {
+      return parsed as SavedUploadDraft;
+    }
+  } catch {
+    // Ignore corrupted draft
+  }
+  return null;
+}
+
 export default function AdminMovieUploadPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -235,10 +276,16 @@ export default function AdminMovieUploadPage() {
   const [previewUrls, setPreviewUrls] = useState({ poster: "", backdrop: "" });
   const previewUrlsRef = useRef(previewUrls);
 
-  const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
+  const [initialDraft] = useState<SavedUploadDraft | null>(() =>
+    loadSavedUploadDraft(),
+  );
+  const [selectedGenres, setSelectedGenres] = useState<string[]>(
+    () => initialDraft?.selectedGenres ?? [],
+  );
   const [isUploading, setIsUploading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const latestProgressRef = useRef(0);
   const [chunkStatus, setChunkStatus] = useState<ChunkUploadProgress | null>(
     null,
   );
@@ -253,22 +300,25 @@ export default function AdminMovieUploadPage() {
   const [prediction, setPrediction] = useState<PopularityPrediction | null>(
     null,
   );
-  const [form, setForm] = useState({
-    title: "",
-    originalTitle: "",
-    overview: "",
-    releaseYear: String(new Date().getFullYear()),
-    runtimeMinutes: "",
-    director: "",
-    cast: "",
-    trailerUrl: "",
-    accessMode: "FREE" as AccessMode,
-    priceSource: "PRESET_1" as PriceSource,
-    customPrice: "",
-    unlockDurationHours: "24",
-    publicationStatus: "PUBLISHED" as PublicationStatus,
-    featured: false,
-  });
+  const [form, setForm] = useState(
+    () =>
+      initialDraft?.form ?? {
+        title: "",
+        originalTitle: "",
+        overview: "",
+        releaseYear: String(new Date().getFullYear()),
+        runtimeMinutes: "",
+        director: "",
+        cast: "",
+        trailerUrl: "",
+        accessMode: "FREE" as AccessMode,
+        priceSource: "PRESET_1" as PriceSource,
+        customPrice: "",
+        unlockDurationHours: "24",
+        publicationStatus: "PUBLISHED" as PublicationStatus,
+        featured: false,
+      },
+  );
 
   useEffect(() => {
     previewUrlsRef.current = previewUrls;
@@ -351,7 +401,13 @@ export default function AdminMovieUploadPage() {
       toast.error("Enter a movie title before saving");
       return;
     }
-    toast.success("Movie draft saved locally");
+    try {
+      const payload: SavedUploadDraft = { form, selectedGenres };
+      localStorage.setItem(MOVIE_UPLOAD_DRAFT_KEY, JSON.stringify(payload));
+      toast.success("Movie draft saved locally");
+    } catch {
+      toast.error("Could not save draft to browser storage");
+    }
   }
 
   async function handlePredictPopularity() {
@@ -393,6 +449,7 @@ export default function AdminMovieUploadPage() {
     completedVideoRef.current = null;
     setIsUploading(false);
     setIsPaused(false);
+    latestProgressRef.current = 0;
     setUploadProgress(0);
     setChunkStatus(null);
     if (id) {
@@ -431,6 +488,7 @@ export default function AdminMovieUploadPage() {
             activeUploadIdRef.current = id;
           },
           onProgress: (info) => {
+            latestProgressRef.current = info.percent;
             setChunkStatus(info);
             setUploadProgress(info.percent);
           },
@@ -476,6 +534,8 @@ export default function AdminMovieUploadPage() {
 
       const uploadedMovie = await uploadMovieApi(formData);
       setUploadProgress(100);
+      latestProgressRef.current = 100;
+      localStorage.removeItem(MOVIE_UPLOAD_DRAFT_KEY);
 
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
       void queryClient.invalidateQueries({ queryKey: ["movies"] });
@@ -499,7 +559,7 @@ export default function AdminMovieUploadPage() {
       setIsUploading(false);
       setIsPaused(true);
       toast.error(
-        `${getErrorMessage(err, "Upload interrupted")} — click Resume Upload to continue from ${uploadProgress}%`,
+        `${getErrorMessage(err, "Upload interrupted")} — click Resume Upload to continue from ${latestProgressRef.current}%`,
       );
     }
   }

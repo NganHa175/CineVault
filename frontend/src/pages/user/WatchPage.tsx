@@ -42,7 +42,8 @@ import Button from "@/components/ui/Button";
 import UnlockModal from "@/features/movies/UnlockModal";
 import { useAuth } from "@/hooks/useAuth";
 import { formatVND } from "@/lib/format";
-import { API_BASE_URL, getErrorMessage } from "@/services/apiClient";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
+import { getErrorMessage } from "@/services/apiClient";
 import {
   getFavorites,
   getWatchHistory,
@@ -92,22 +93,6 @@ const SUBTITLE_OPTIONS: { value: SubtitleOption; label: string }[] = [
   { value: "EN", label: "English" },
   { value: "VI", label: "Tiếng Việt" },
 ];
-
-function resolveMediaUrl(url?: string): string | undefined {
-  if (!url) return undefined;
-  const trimmed = url.trim();
-  if (!trimmed) return undefined;
-  const localMatch =
-    /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/uploads\/.+)$/i.exec(
-      trimmed,
-    );
-  const normalized = localMatch?.[1] ?? trimmed;
-  if (/^https?:\/\//i.test(normalized)) return normalized;
-  const origin = /^https?:\/\//i.test(API_BASE_URL)
-    ? API_BASE_URL.replace(/\/api\/?$/, "")
-    : "";
-  return `${origin}${normalized.startsWith("/") ? "" : "/"}${normalized}`;
-}
 
 function formatTime(seconds: number) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
@@ -177,6 +162,7 @@ function WatchPageContent({
   const totalSeconds = videoDuration ?? fallbackTotalSeconds;
 
   const resolvedVideoUrl = resolveMediaUrl(content.playbackUrl);
+  const resolvedPosterImage = resolveMediaUrl(content.image) ?? content.image;
   const access = getAccess(content.item.id);
   const watchable = canWatch({
     accessMode: content.accessMode,
@@ -246,20 +232,15 @@ function WatchPageContent({
         contentId: content.item.id,
         progressSeconds: safeSec,
         totalSeconds,
-      }).then(() => {
-        void queryClient.invalidateQueries({
-          queryKey: ["collections", "history"],
-        });
-      });
+      }).catch(() => undefined);
     },
-    [
-      content.contentType,
-      content.item.id,
-      isAuthenticated,
-      queryClient,
-      totalSeconds,
-    ],
+    [content.contentType, content.item.id, isAuthenticated, totalSeconds],
   );
+
+  const persistProgressRef = useRef(persistProgress);
+  useEffect(() => {
+    persistProgressRef.current = persistProgress;
+  }, [persistProgress]);
 
   // Keep HTML5 <video> volume, muted, and playbackRate in sync
   useEffect(() => {
@@ -310,13 +291,15 @@ function WatchPageContent({
   }, [hasRealVideo, persistProgress]);
 
   const seekTo = useCallback(
-    (targetSec: number) => {
+    (targetSec: number, shouldPersist = true) => {
       const clamped = Math.min(totalSeconds, Math.max(0, targetSec));
       if (hasRealVideo && videoRef.current) {
         videoRef.current.currentTime = clamped;
       }
       setProgress(clamped);
-      persistProgress(clamped);
+      if (shouldPersist) {
+        persistProgress(clamped);
+      }
     },
     [hasRealVideo, persistProgress, totalSeconds],
   );
@@ -382,14 +365,17 @@ function WatchPageContent({
     watchable,
   ]);
 
-  // Save latest progress when leaving the watch page
+  // Save latest progress & refresh history cache only once when leaving the watch page
   useEffect(() => {
     return () => {
       if (progressRef.current > 0) {
-        persistProgress(progressRef.current);
+        persistProgressRef.current(progressRef.current);
       }
+      void queryClient.invalidateQueries({
+        queryKey: ["collections", "history"],
+      });
     };
-  }, [persistProgress]);
+  }, [queryClient]);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -404,6 +390,9 @@ function WatchPageContent({
     if (!watchable) return;
 
     function handleKeyDown(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -411,6 +400,13 @@ function WatchPageContent({
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        event.key === " " &&
+        target &&
+        (target.tagName === "BUTTON" || target.tagName === "A")
       ) {
         return;
       }
@@ -539,7 +535,7 @@ function WatchPageContent({
                 <video
                   ref={videoRef}
                   src={resolvedVideoUrl}
-                  poster={content.image}
+                  poster={resolvedPosterImage}
                   playsInline
                   preload="metadata"
                   crossOrigin="anonymous"
@@ -610,7 +606,7 @@ function WatchPageContent({
                 />
               ) : (
                 <img
-                  src={content.image}
+                  src={resolvedPosterImage}
                   alt=""
                   className={`absolute inset-0 h-full w-full object-cover transition duration-700 ${
                     watchable ? "opacity-80" : "scale-105 opacity-35 blur-sm"
@@ -761,8 +757,12 @@ function WatchPageContent({
                           max={totalSeconds}
                           value={Math.min(progress, totalSeconds)}
                           onChange={(event) =>
-                            seekTo(Number(event.target.value))
+                            seekTo(Number(event.target.value), false)
                           }
+                          onPointerUp={() =>
+                            persistProgress(progressRef.current)
+                          }
+                          onKeyUp={() => persistProgress(progressRef.current)}
                           className="relative z-10 h-2 w-full cursor-pointer appearance-none bg-transparent accent-primary"
                         />
                       </div>
@@ -1039,7 +1039,7 @@ function WatchPageContent({
                     >
                       <div className="relative w-28 flex-shrink-0 overflow-hidden rounded-lg bg-white/5">
                         <img
-                          src={thumbnail}
+                          src={resolveMediaUrl(thumbnail) ?? thumbnail}
                           alt=""
                           className="aspect-video h-full w-full object-cover opacity-80 transition group-hover:opacity-100"
                         />

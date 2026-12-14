@@ -5,7 +5,14 @@ import type { AccessUser } from "../middlewares/auth";
 import { prisma } from "../config/prisma";
 import { AccessService } from "./AccessService";
 import { notFound } from "../utils/httpError";
+import {
+  normalizeMediaUrl,
+  resolvePlaybackUrl,
+  type PlaybackVisibility,
+} from "../utils/mediaUrl";
 import { resolveMovieAccess } from "../utils/price";
+
+export { normalizeMediaUrl };
 
 export type PriceSourceLabel = "PRESET_1" | "PRESET_2" | "CUSTOM";
 
@@ -59,26 +66,20 @@ export function resolvePriceSourceLabel(
   return "PRESET_1";
 }
 
-const LOCAL_UPLOAD_URL_RE =
-  /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/uploads\/.+)$/i;
-
-export function normalizeMediaUrl(
-  url: string | null | undefined,
-): string | undefined {
-  if (!url) return undefined;
-  const trimmed = url.trim();
-  if (!trimmed) return undefined;
-  const match = LOCAL_UPLOAD_URL_RE.exec(trimmed);
-  return match?.[1] ?? trimmed;
-}
-
 function parseCast(value: unknown): CastMember[] {
-  return Array.isArray(value) ? (value as CastMember[]) : [];
+  if (!Array.isArray(value)) return [];
+  return (value as CastMember[]).map((member) => ({
+    ...member,
+    ...(member.photoUrl
+      ? { photoUrl: normalizeMediaUrl(member.photoUrl) ?? member.photoUrl }
+      : {}),
+  }));
 }
 
 export function mapMovie(
   m: Parameters<typeof resolveMovieAccess>[0],
   presetSources: Record<string, "PRESET_1" | "PRESET_2">,
+  playbackVisibility: PlaybackVisibility = "omit",
 ): MovieDTO {
   const access = resolveMovieAccess(m);
   const priceSource = resolvePriceSourceLabel(
@@ -101,7 +102,7 @@ export function mapMovie(
     voteAverage: m.voteAverage,
     popularity: m.popularity,
     trailerYoutubeId: m.trailerYoutubeId ?? undefined,
-    playbackUrl: normalizeMediaUrl(m.playbackUrl),
+    playbackUrl: resolvePlaybackUrl(m.playbackUrl, playbackVisibility),
     publicationStatus: m.publicationStatus,
     accessMode: access.accessMode,
     priceSource,
@@ -274,6 +275,12 @@ export const MovieService = {
       accessMode: movie.accessMode,
       movieId: movie.id,
     });
-    return { movie: mapMovie(movie, presetSources), viewer: viewerInfo };
+    return {
+      movie: mapMovie(movie, presetSources, {
+        canWatch: viewerInfo.canWatch,
+        userId: viewer?.userId,
+      }),
+      viewer: viewerInfo,
+    };
   },
 };

@@ -1,6 +1,7 @@
 // CollectionService — Favorites and Watch History backed by PostgreSQL
 import { prisma } from "../config/prisma";
 import { notFound } from "../utils/httpError";
+import { normalizeMediaUrl } from "../utils/mediaUrl";
 
 export interface FavoriteDTO {
   id: string;
@@ -47,7 +48,7 @@ export const CollectionService = {
           contentId: row.movie.id,
           contentType: "MOVIE",
           title: row.movie.title,
-          posterUrl: row.movie.posterUrl,
+          posterUrl: normalizeMediaUrl(row.movie.posterUrl) ?? row.movie.posterUrl,
           addedAt: row.addedAt.toISOString(),
         });
       } else if (row.series && row.series.publicationStatus === "PUBLISHED") {
@@ -57,7 +58,7 @@ export const CollectionService = {
           contentId: row.series.id,
           contentType: "SERIES",
           title: row.series.title,
-          posterUrl: row.series.posterUrl,
+          posterUrl: normalizeMediaUrl(row.series.posterUrl) ?? row.series.posterUrl,
           addedAt: row.addedAt.toISOString(),
         });
       }
@@ -73,9 +74,11 @@ export const CollectionService = {
     if (input.contentType === "MOVIE") {
       const movie = await prisma.movie.findUnique({
         where: { id: input.contentId },
-        select: { id: true, title: true, posterUrl: true },
+        select: { id: true, title: true, posterUrl: true, publicationStatus: true },
       });
-      if (!movie) throw notFound("Movie not found");
+      if (!movie || movie.publicationStatus !== "PUBLISHED") {
+        throw notFound("Movie not found");
+      }
 
       const existing = await prisma.favorite.findUnique({
         where: { userId_movieId: { userId, movieId: movie.id } },
@@ -96,7 +99,7 @@ export const CollectionService = {
           contentId: movie.id,
           contentType: "MOVIE",
           title: movie.title,
-          posterUrl: movie.posterUrl,
+          posterUrl: normalizeMediaUrl(movie.posterUrl) ?? movie.posterUrl,
           addedAt: created.addedAt.toISOString(),
         },
       };
@@ -104,9 +107,11 @@ export const CollectionService = {
 
     const series = await prisma.series.findUnique({
       where: { id: input.contentId },
-      select: { id: true, title: true, posterUrl: true },
+      select: { id: true, title: true, posterUrl: true, publicationStatus: true },
     });
-    if (!series) throw notFound("Series not found");
+    if (!series || series.publicationStatus !== "PUBLISHED") {
+      throw notFound("Series not found");
+    }
 
     const existing = await prisma.favorite.findUnique({
       where: { userId_seriesId: { userId, seriesId: series.id } },
@@ -127,7 +132,7 @@ export const CollectionService = {
         contentId: series.id,
         contentType: "SERIES",
         title: series.title,
-        posterUrl: series.posterUrl,
+        posterUrl: normalizeMediaUrl(series.posterUrl) ?? series.posterUrl,
         addedAt: created.addedAt.toISOString(),
       },
     };
@@ -165,6 +170,7 @@ export const CollectionService = {
             season: {
               select: {
                 seasonNumber: true,
+                publicationStatus: true,
                 series: {
                   select: {
                     id: true,
@@ -189,7 +195,9 @@ export const CollectionService = {
           contentId: row.movie.id,
           contentType: "MOVIE",
           contentTitle: row.movie.title,
-          posterUrl: row.movie.backdropUrl ?? row.movie.posterUrl,
+          posterUrl:
+            normalizeMediaUrl(row.movie.backdropUrl ?? row.movie.posterUrl) ??
+            row.movie.posterUrl,
           progressSeconds: row.progressSeconds,
           totalSeconds: row.totalSeconds,
           lastWatchedAt: row.lastWatchedAt.toISOString(),
@@ -197,6 +205,7 @@ export const CollectionService = {
       } else if (
         row.episode &&
         row.episode.publicationStatus === "PUBLISHED" &&
+        row.episode.season.publicationStatus === "PUBLISHED" &&
         row.episode.season.series.publicationStatus === "PUBLISHED"
       ) {
         const ep = row.episode;
@@ -206,7 +215,9 @@ export const CollectionService = {
           contentId: ep.id,
           contentType: "EPISODE",
           contentTitle: ep.title,
-          posterUrl: ep.thumbnailUrl ?? ep.season.series.posterUrl,
+          posterUrl:
+            normalizeMediaUrl(ep.thumbnailUrl ?? ep.season.series.posterUrl) ??
+            ep.season.series.posterUrl,
           progressSeconds: row.progressSeconds,
           totalSeconds: row.totalSeconds,
           lastWatchedAt: row.lastWatchedAt.toISOString(),
@@ -238,6 +249,13 @@ export const CollectionService = {
     );
 
     if (input.contentType === "MOVIE") {
+      const movie = await prisma.movie.findUnique({
+        where: { id: input.contentId },
+        select: { id: true, publicationStatus: true },
+      });
+      if (!movie || movie.publicationStatus !== "PUBLISHED") {
+        throw notFound("Movie not found");
+      }
       await prisma.watchHistory.upsert({
         where: { userId_movieId: { userId, movieId: input.contentId } },
         create: {
@@ -253,6 +271,28 @@ export const CollectionService = {
         },
       });
       return;
+    }
+
+    const ep = await prisma.episode.findUnique({
+      where: { id: input.contentId },
+      select: {
+        id: true,
+        publicationStatus: true,
+        season: {
+          select: {
+            publicationStatus: true,
+            series: { select: { publicationStatus: true } },
+          },
+        },
+      },
+    });
+    if (
+      !ep ||
+      ep.publicationStatus !== "PUBLISHED" ||
+      ep.season.publicationStatus !== "PUBLISHED" ||
+      ep.season.series.publicationStatus !== "PUBLISHED"
+    ) {
+      throw notFound("Episode not found");
     }
 
     await prisma.watchHistory.upsert({

@@ -3,13 +3,18 @@ import type { Episode, PricePreset, Season, Series } from "@prisma/client";
 import type { CastMember } from "../types/content";
 import type { AccessUser } from "../middlewares/auth";
 import { prisma } from "../config/prisma";
-import { AccessService } from "./AccessService";
+import { AccessService, type ViewerInfo } from "./AccessService";
 import {
   getPresetSources,
   resolvePriceSourceLabel,
   type PriceSourceLabel,
 } from "./MovieService";
 import { notFound } from "../utils/httpError";
+import {
+  normalizeMediaUrl,
+  resolvePlaybackUrl,
+  type PlaybackVisibility,
+} from "../utils/mediaUrl";
 import { resolveEpisodeAccess } from "../utils/price";
 
 export type EpisodeWithPreset = Episode & { pricePreset: PricePreset | null };
@@ -83,6 +88,7 @@ export function mapEpisode(
   season: SeasonWithPreset,
   ep: EpisodeWithPreset,
   presetSources: Record<string, "PRESET_1" | "PRESET_2">,
+  playbackVisibility: PlaybackVisibility = "omit",
 ): EpisodeDTO {
   const access = resolveEpisodeAccess(ep, season);
   const priceSource =
@@ -105,8 +111,8 @@ export function mapEpisode(
     episodeNumber: ep.episodeNumber,
     title: ep.title,
     overview: ep.overview,
-    thumbnailUrl: ep.thumbnailUrl ?? undefined,
-    playbackUrl: ep.playbackUrl ?? undefined,
+    thumbnailUrl: normalizeMediaUrl(ep.thumbnailUrl),
+    playbackUrl: resolvePlaybackUrl(ep.playbackUrl, playbackVisibility),
     durationMinutes: ep.durationMinutes,
     publicationStatus: ep.publicationStatus,
     accessMode: access.accessMode,
@@ -142,7 +148,14 @@ export function mapSeason(
     episodes: season.episodes
       .filter((ep) => includeHidden || ep.publicationStatus === "PUBLISHED")
       .sort((a, b) => a.episodeNumber - b.episodeNumber)
-      .map((ep) => mapEpisode(season, ep, presetSources)),
+      .map((ep) =>
+        mapEpisode(
+          season,
+          ep,
+          presetSources,
+          includeHidden ? "raw" : "omit",
+        ),
+      ),
   };
 }
 
@@ -156,8 +169,8 @@ export function mapSeries(
     title: s.title,
     originalTitle: s.originalTitle ?? undefined,
     overview: s.overview,
-    posterUrl: s.posterUrl,
-    backdropUrl: s.backdropUrl ?? undefined,
+    posterUrl: normalizeMediaUrl(s.posterUrl) ?? s.posterUrl,
+    backdropUrl: normalizeMediaUrl(s.backdropUrl),
     genres: s.genres,
     releaseYear: s.releaseYear,
     director: s.director,
@@ -244,20 +257,75 @@ export const SeriesService = {
     }
     const dto = mapSeries(series, presetSources, false);
 
-    const episodesAccess = await Promise.all(
-      dto.seasons.flatMap((sn) =>
-        sn.episodes.map(async (ep) => ({
-          episodeId: ep.id,
-          viewer: await AccessService.viewerInfo(viewer, {
-            accessMode: ep.accessMode,
-            episodeId: ep.id,
-          }),
-        })),
-      ),
-    );
-    const accessMap = new Map(
-      episodesAccess.map((item) => [item.episodeId, item.viewer]),
-    );
+    // Map raw playback URLs from DB before gating them per-episode
+    const rawPlaybackByEpId = new Map<string, string | null>();
+    for (const sn of series.seasons) {
+      for (const ep of sn.episodes) {
+        rawPlaybackByEpId.set(ep.id, ep.playbackUrl);
+      }
+    }
+
+    // Batch entitlement lookup in 2 queries total (eliminates 2E N+1 queries)
+    const allEpisodes = dto.seasons.flatMap((sn) => sn.episodes);
+    const lockedEpIds = allEpisodes
+      .filter((ep) => ep.accessMode === "LOCKED")
+      .map((ep) => ep.id);
+
+    let hasPremium = false;
+    const activeAccessByEpId = new Map<string, Date>();
+
+    if (viewer && lockedEpIds.length > 0) {
+      const [premium, accesses] = await Promise.all([
+        AccessService.hasActivePremium(viewer.userId),
+        prisma.contentAccess.findMany({
+          where: {
+            userId: viewer.userId,
+            episodeId: { in: lockedEpIds },
+            expiresAt: { gt: new Date() },
+          },
+          orderBy: { expiresAt: "desc" },
+        }),
+      ]);
+      hasPremium = premium;
+      for (const acc of accesses) {
+        if (acc.episodeId && !activeAccessByEpId.has(acc.episodeId)) {
+          activeAccessByEpId.set(acc.episodeId, acc.expiresAt);
+        }
+      }
+    }
+
+    const accessMap = new Map<string, ViewerInfo>();
+    for (const sn of dto.seasons) {
+      for (const ep of sn.episodes) {
+        let epViewer: ViewerInfo;
+        if (ep.accessMode === "FREE") {
+          epViewer = {
+            isAuthenticated: Boolean(viewer),
+            hasPremium: false,
+            canWatch: true,
+          };
+        } else if (!viewer) {
+          epViewer = {
+            isAuthenticated: false,
+            hasPremium: false,
+            canWatch: false,
+          };
+        } else {
+          const expiresAt = activeAccessByEpId.get(ep.id);
+          epViewer = {
+            isAuthenticated: true,
+            hasPremium,
+            accessExpiresAt: expiresAt?.toISOString(),
+            canWatch: hasPremium || Boolean(expiresAt),
+          };
+        }
+        accessMap.set(ep.id, epViewer);
+        ep.playbackUrl = resolvePlaybackUrl(rawPlaybackByEpId.get(ep.id), {
+          canWatch: epViewer.canWatch,
+          userId: viewer?.userId,
+        });
+      }
+    }
 
     return {
       series: dto,

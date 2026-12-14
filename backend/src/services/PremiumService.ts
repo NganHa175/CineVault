@@ -1,6 +1,7 @@
 // PremiumService — gói Premium: xem gói, mua gói bằng ví, trạng thái hiện tại
 import { prisma } from "../config/prisma";
 import { badRequest, notFound } from "../utils/httpError";
+import { lockUserWallet } from "../utils/walletLock";
 import { mapTxDTO } from "./WalletService";
 
 export const PremiumService = {
@@ -26,16 +27,20 @@ export const PremiumService = {
       const plan = await tx.premiumPlan.findUnique({ where: { id: planId } });
       if (!plan || !plan.isActive) throw notFound("Không tìm thấy gói Premium");
 
-      const user = await tx.user.findUnique({ where: { id: userId } });
-      if (!user) throw notFound("Không tìm thấy người dùng");
+      const user = await lockUserWallet(tx, userId);
       if (user.walletBalance < plan.price) {
         throw badRequest(
           `Số dư ví không đủ (cần ${plan.price.toLocaleString("vi-VN")} VND, đang có ${user.walletBalance.toLocaleString("vi-VN")} VND)`,
         );
       }
 
-      // Gia hạn: thời hạn mới tính từ thời điểm hiện tại (không cộng dồn ngày còn lại) — đơn giản, dễ giải thích khi bảo vệ
-      const startDate = new Date();
+      // Gia hạn cộng dồn: nếu gói hiện tại còn hạn thì nối tiếp từ ngày hết hạn, không làm mất ngày còn lại
+      const now = new Date();
+      const latestActive = await tx.premiumSubscription.findFirst({
+        where: { userId, expirationDate: { gt: now } },
+        orderBy: { expirationDate: "desc" },
+      });
+      const startDate = latestActive ? latestActive.expirationDate : now;
       const expirationDate = new Date(
         startDate.getTime() + plan.durationDays * 24 * 3600 * 1000,
       );
@@ -53,7 +58,10 @@ export const PremiumService = {
         },
       });
 
-      await tx.user.update({ where: { id: userId }, data: { walletBalance: balanceAfter } });
+      await tx.user.update({
+        where: { id: userId },
+        data: { walletBalance: { decrement: plan.price } },
+      });
 
       const txRecord = await tx.walletTransaction.create({
         data: {

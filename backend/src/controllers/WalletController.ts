@@ -4,6 +4,12 @@ import { WalletService } from "../services/WalletService";
 import { parse } from "../utils/validate";
 import { topUpSchema } from "../validators/wallet.validator";
 
+function parsePositiveInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : undefined;
+}
+
 export const WalletController = {
   // GET /api/wallet
   async overview(req: Request, res: Response) {
@@ -14,8 +20,8 @@ export const WalletController = {
   async transactions(req: Request, res: Response) {
     res.json(
       await WalletService.listTransactions(req.user!.userId, {
-        page: req.query.page ? Number(req.query.page) : undefined,
-        limit: req.query.limit ? Number(req.query.limit) : undefined,
+        page: parsePositiveInt(req.query.page),
+        limit: parsePositiveInt(req.query.limit),
         type: req.query.type?.toString(),
       }),
     );

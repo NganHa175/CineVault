@@ -1,6 +1,7 @@
 // AdminService — dashboard metrics, content CRUD, pricing presets, user lock, and wallet adjustments
 import { prisma } from "../config/prisma";
 import { badRequest, conflict, notFound } from "../utils/httpError";
+import { lockUserWallet } from "../utils/walletLock";
 import { toUserDTO, type PremiumInfo, type UserDTO } from "./AuthService";
 import {
   getPresetSources,
@@ -212,7 +213,7 @@ export const AdminService = {
     ]);
 
     return {
-      movies: movies.map((m) => mapMovie(m, presetSources)),
+      movies: movies.map((m) => mapMovie(m, presetSources, "raw")),
       series: series.map((s) => mapSeries(s, presetSources, true)),
       totalEpisodes,
     };
@@ -279,7 +280,7 @@ export const AdminService = {
     });
 
     const presetSources = await getPresetSources();
-    return mapMovie(created, presetSources);
+    return mapMovie(created, presetSources, "raw");
   },
 
   async updateMovie(
@@ -351,7 +352,7 @@ export const AdminService = {
     });
 
     const presetSources = await getPresetSources();
-    return mapMovie(updated, presetSources);
+    return mapMovie(updated, presetSources, "raw");
   },
 
   async updateSeries(
@@ -642,8 +643,7 @@ export const AdminService = {
     },
   ): Promise<AdminTxDTO> {
     return prisma.$transaction(async (tx) => {
-      const user = await tx.user.findUnique({ where: { id: input.userId } });
-      if (!user) throw notFound("User not found");
+      const user = await lockUserWallet(tx, input.userId);
 
       const signedAmount =
         input.direction === "increase" ? input.amount : -input.amount;
@@ -658,7 +658,7 @@ export const AdminService = {
 
       await tx.user.update({
         where: { id: user.id },
-        data: { walletBalance: balanceAfter },
+        data: { walletBalance: { increment: signedAmount } },
       });
 
       const created = await tx.walletTransaction.create({

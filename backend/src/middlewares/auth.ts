@@ -1,6 +1,7 @@
-// Middleware xác thực người dùng bằng JWT (tương đương middleware/auth.js bản tham khảo)
+// Middleware xác thực người dùng bằng JWT + kiểm tra trạng thái tài khoản trực tiếp trong DB
 import type { NextFunction, Request, Response } from "express";
-import { unauthorized } from "../utils/httpError";
+import { prisma } from "../config/prisma";
+import { accountLocked, unauthorized } from "../utils/httpError";
 import { verifyAccessToken } from "../utils/jwt";
 
 export interface AuthUser {
@@ -28,30 +29,49 @@ function extractToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
-// Bắt buộc đăng nhập — không có token hợp lệ thì trả 401
-export function requireAuth(req: Request, _res: Response, next: NextFunction) {
-  const token = extractToken(req);
-  if (!token) return next(unauthorized());
+type ResolvedUser =
+  | { status: "ok"; user: AuthUser }
+  | { status: "invalid" }
+  | { status: "locked" };
+
+// Xác thực token rồi đối chiếu DB: tài khoản bị xóa/khóa/đổi quyền có hiệu lực NGAY, không chờ token hết hạn
+async function resolveUser(token: string): Promise<ResolvedUser> {
+  let userId: string;
   try {
-    const payload = verifyAccessToken(token);
-    req.user = { userId: payload.sub, role: payload.role };
-    next();
+    userId = verifyAccessToken(token).sub;
   } catch {
-    next(unauthorized("Token hết hạn hoặc không hợp lệ"));
+    return { status: "invalid" };
   }
+
+  const dbUser = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, accountStatus: true },
+  });
+  if (!dbUser) return { status: "invalid" };
+  if (dbUser.accountStatus === "LOCKED") return { status: "locked" };
+  return { status: "ok", user: { userId: dbUser.id, role: dbUser.role } };
 }
 
-// Tùy chọn: nếu có token hợp lệ thì gắn user, không thì cho đi như khách
-// (dùng cho API công khai cần biết user có đang giữ quyền xem nào không)
-export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+// Bắt buộc đăng nhập — token sai/hết hạn → 401, tài khoản bị khóa → 403 ACCOUNT_LOCKED
+export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
+  const token = extractToken(req);
+  if (!token) return next(unauthorized());
+
+  const result = await resolveUser(token);
+  if (result.status === "invalid") {
+    return next(unauthorized("Token hết hạn hoặc không hợp lệ"));
+  }
+  if (result.status === "locked") return next(accountLocked());
+  req.user = result.user;
+  next();
+}
+
+// Tùy chọn: nếu có token hợp lệ (và tài khoản đang hoạt động) thì gắn user, không thì xem như khách
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (token) {
-    try {
-      const payload = verifyAccessToken(token);
-      req.user = { userId: payload.sub, role: payload.role };
-    } catch {
-      // token sai → xem như chưa đăng nhập, không chặn
-    }
+    const result = await resolveUser(token);
+    if (result.status === "ok") req.user = result.user;
   }
   next();
 }

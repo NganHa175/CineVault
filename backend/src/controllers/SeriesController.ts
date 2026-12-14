@@ -1,13 +1,19 @@
 import type { Request, Response } from "express";
 import { SeriesService } from "../services/SeriesService";
 
+function parsePositiveInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : undefined;
+}
+
 export const SeriesController = {
   async list(req: Request, res: Response) {
     const result = await SeriesService.list({
       q: req.query.q?.toString(),
       genre: req.query.genre?.toString(),
-      page: req.query.page ? Number(req.query.page) : undefined,
-      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      page: parsePositiveInt(req.query.page),
+      limit: parsePositiveInt(req.query.limit),
     });
     res.json(result);
   },

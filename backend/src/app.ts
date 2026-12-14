@@ -4,10 +4,12 @@ import path from "node:path";
 import cors from "cors";
 import express from "express";
 import { env } from "./config/env";
+import { prisma } from "./config/prisma";
 import { errorHandler } from "./middlewares/errorHandler";
 import { UPLOADS_ROOT } from "./middlewares/upload";
 import { apiRouter } from "./routes";
 import { StorageService } from "./services/StorageService";
+import { verifyAccessToken, verifyMediaToken } from "./utils/jwt";
 
 const FRONTEND_DIST_DIR = path.resolve(
   __dirname,
@@ -32,6 +34,57 @@ export function createApp() {
   app.use(cors({ origin: allowedOrigins, credentials: true }));
   app.use(express.json({ limit: "10mb" }));
 
+  // Security gate for /uploads:
+  // - Never expose /uploads/tmp/* chunk staging files over HTTP
+  // - Require a valid short-lived signed stream token (or active ADMIN Bearer token) for /uploads/videos/*
+  app.use("/uploads", async (req, res, next) => {
+    let rawPath: string;
+    try {
+      rawPath = decodeURIComponent(req.path).replace(/^\/+/, "");
+    } catch {
+      return res.status(400).json({ message: "Invalid media path" });
+    }
+
+    if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
+      return res.status(400).json({ message: "Invalid media path" });
+    }
+
+    if (rawPath === "tmp" || rawPath.startsWith("tmp/")) {
+      return res.status(404).json({ message: "Not found" });
+    }
+
+    if (rawPath.startsWith("videos/")) {
+      const queryToken =
+        typeof req.query.token === "string" ? req.query.token : "";
+      let authorized = queryToken ? verifyMediaToken(queryToken, rawPath) : false;
+
+      if (!authorized) {
+        const authHeader = req.headers.authorization;
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+          try {
+            const payload = verifyAccessToken(authHeader.slice(7).trim());
+            const dbUser = await prisma.user.findUnique({
+              where: { id: payload.sub },
+              select: { role: true, accountStatus: true },
+            });
+            authorized =
+              dbUser?.role === "ADMIN" && dbUser.accountStatus === "ACTIVE";
+          } catch {
+            authorized = false;
+          }
+        }
+      }
+
+      if (!authorized) {
+        return res
+          .status(403)
+          .json({ message: "Bạn chưa có quyền phát nội dung video này" });
+      }
+    }
+
+    return next();
+  });
+
   // Serve uploaded movie videos (with HTTP Range 206 seeking) & poster/backdrop images.
   // When STORAGE_DRIVER="s3", stream directly from S3-compatible object storage (RustFS/MinIO/R2)
   // with transparent fallback to local disk if an object is not in S3 yet.
@@ -44,9 +97,6 @@ export function createApp() {
     }
 
     const rawPath = decodeURIComponent(req.path).replace(/^\/+/, "");
-    if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
-      return res.status(400).json({ message: "Invalid media path" });
-    }
 
     try {
       const served = await StorageService.streamToResponse(rawPath, req, res);
@@ -67,6 +117,9 @@ export function createApp() {
         res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
         res.setHeader("Accept-Ranges", "bytes");
         const ext = path.extname(filePath).toLowerCase();
+        if (ext === ".mkv" || ext === ".webm" || ext === ".mp4" || ext === ".m4v" || ext === ".mov") {
+          res.setHeader("Cache-Control", "private, no-store");
+        }
         if (ext === ".mkv") {
           res.setHeader("Content-Type", "video/x-matroska");
         } else if (ext === ".webm") {
@@ -82,13 +135,9 @@ export function createApp() {
     res.json({
       status: "ok",
       service: "CineVault API",
-      storage: StorageService.isS3Enabled()
-        ? {
-            driver: "s3",
-            endpoint: StorageService.getEndpoint(),
-            bucket: StorageService.getBucket(),
-          }
-        : { driver: "local" },
+      storage: {
+        driver: StorageService.isS3Enabled() ? "s3" : "local",
+      },
     });
   });
 

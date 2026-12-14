@@ -2,6 +2,7 @@ import { Lock, Star, Play, Clock } from "lucide-react";
 import { clsx } from "clsx";
 import { Link } from "react-router";
 import { useAuth } from "@/hooks/useAuth";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
 import type { Movie, Series } from "@/types";
 
 interface MovieCardProps {
@@ -38,7 +39,7 @@ export default function MovieCard({ item, type, onUnlock, showProgress, progress
       <Link to={href} className="block">
         <div className="relative aspect-[2/3] rounded-xl overflow-hidden border border-border">
           <img
-            src={item.posterUrl}
+            src={resolveMediaUrl(item.posterUrl) ?? item.posterUrl}
             alt={item.title}
             className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
           />

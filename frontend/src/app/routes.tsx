@@ -45,14 +45,14 @@ export const router = createBrowserRouter([
       { path: "series/:seriesId", Component: SeriesDetailPage },
       { path: "login", Component: LoginPage },
       { path: "register", Component: RegisterPage },
+      { path: "subscription", Component: SubscriptionPage },
+      { path: "watch/movie/:movieId", Component: WatchPage },
+      { path: "watch/episode/:episodeId", Component: WatchPage },
 
       {
         element: <RequireAuth />,
         children: [
-          { path: "watch/movie/:movieId", Component: WatchPage },
-          { path: "watch/episode/:episodeId", Component: WatchPage },
           { path: "wallet", Component: WalletPage },
-          { path: "subscription", Component: SubscriptionPage },
           { path: "favorites", Component: FavoritesPage },
           { path: "history", Component: HistoryPage },
           { path: "profile", Component: ProfilePage },

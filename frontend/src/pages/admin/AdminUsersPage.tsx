@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Search, Lock, Unlock, Crown, ChevronRight } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
+import { useAuth } from "@/hooks/useAuth";
 import type { User } from "@/types";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/services/apiClient";
@@ -12,6 +13,7 @@ import {
 } from "@/services/adminService";
 
 export default function AdminUsersPage() {
+  const { currentUser } = useAuth();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
@@ -188,12 +190,15 @@ export default function AdminUsersPage() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={u.id === currentUser?.id}
                         onClick={() => toggleLock(u)}
-                        className="w-7 h-7 rounded-lg bg-muted flex items-center justify-center hover:bg-muted/70 transition-colors"
+                        className="w-7 h-7 rounded-lg bg-muted flex items-center justify-center hover:bg-muted/70 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
                         title={
-                          u.accountStatus === "ACTIVE"
-                            ? "Lock account"
-                            : "Unlock account"
+                          u.id === currentUser?.id
+                            ? "Cannot lock your own admin account"
+                            : u.accountStatus === "ACTIVE"
+                              ? "Lock account"
+                              : "Unlock account"
                         }
                       >
                         {u.accountStatus === "ACTIVE" ? (

@@ -1,5 +1,6 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type {
   AccessMode,
   ContentAccess,
@@ -8,8 +9,10 @@ import type {
 } from "@/types";
 import { AuthContext } from "@/hooks/useAuth";
 import {
+  SESSION_ENDED_EVENT,
   clearAuthToken,
   getAuthToken,
+  isSessionEndedError,
   setAuthToken,
 } from "@/services/apiClient";
 import {
@@ -35,20 +38,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionQuery = useQuery<SessionData | null>({
     queryKey: ["auth", "session", token],
     enabled: Boolean(token),
-    retry: false,
+    retry: (failureCount, err) => !isSessionEndedError(err) && failureCount < 2,
     staleTime: 60_000,
     queryFn: async () => {
       try {
         const user = await getMeApi();
         const accesses = await getAccessList(user.id).catch(() => []);
         return { user, accesses };
-      } catch {
-        clearAuthToken();
-        setTokenState(null);
-        return null;
+      } catch (err) {
+        // Only sign out when the server rejects the session (401 / locked account).
+        // Network blips, timeouts or 5xx keep the token so the user is not logged out by accident.
+        if (isSessionEndedError(err)) {
+          clearAuthToken();
+          setTokenState(null);
+          return null;
+        }
+        throw err;
       }
     },
   });
+
+  // Interceptor in apiClient fires this when any request reports an ended session
+  useEffect(() => {
+    function handleSessionEnded(event: Event) {
+      const message = (event as CustomEvent<{ message?: string }>).detail
+        ?.message;
+      setTokenState(null);
+      queryClient.removeQueries({ queryKey: ["auth"] });
+      toast.error(message ?? "Your session has ended. Please sign in again.");
+    }
+    window.addEventListener(SESSION_ENDED_EVENT, handleSessionEnded);
+    return () =>
+      window.removeEventListener(SESSION_ENDED_EVENT, handleSessionEnded);
+  }, [queryClient]);
 
   const currentUser = token ? (sessionQuery.data?.user ?? null) : null;
   const contentAccess = token
@@ -58,7 +80,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const isAuthenticated = currentUser !== null;
   const isAdmin = currentUser?.role === "ADMIN";
-  const hasPremium = currentUser?.premium.status === "ACTIVE";
+  const hasPremium =
+    currentUser?.premium.status === "ACTIVE" &&
+    (!currentUser.premium.expirationDate ||
+      new Date(currentUser.premium.expirationDate) > new Date());
 
   const applyAuthenticatedSession = useCallback(
     async (accessToken: string, user: User) => {
@@ -183,6 +208,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       void queryClient.invalidateQueries({ queryKey: ["wallet"] });
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["movies"] });
+      void queryClient.invalidateQueries({ queryKey: ["series"] });
+      void queryClient.invalidateQueries({ queryKey: ["episodes"] });
     },
     [currentUser, queryClient, token],
   );
@@ -205,6 +233,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       void queryClient.invalidateQueries({ queryKey: ["wallet"] });
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["movies"] });
+      void queryClient.invalidateQueries({ queryKey: ["series"] });
+      void queryClient.invalidateQueries({ queryKey: ["episodes"] });
     },
     [currentUser, queryClient, token],
   );

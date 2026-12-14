@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import {
   Crown,
@@ -14,7 +14,11 @@ import {
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
-import { requestGoogleAccessToken } from "@/lib/googleOAuth";
+import {
+  isGoogleOAuthConfigured,
+  loadGoogleIdentityScript,
+  requestGoogleAccessToken,
+} from "@/lib/googleOAuth";
 import { getErrorMessage } from "@/services/apiClient";
 
 const DEMO_ACCOUNTS = [
@@ -81,6 +85,13 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const googleConfigured = isGoogleOAuthConfigured();
+
+  useEffect(() => {
+    if (googleConfigured) {
+      void loadGoogleIdentityScript().catch(() => undefined);
+    }
+  }, [googleConfigured]);
 
   if (!isLoading && isAuthenticated) {
     const dest = fromPath ?? (currentUser?.role === "ADMIN" ? "/admin" : "/");
@@ -146,23 +157,29 @@ export default function LoginPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={submitting || googleLoading}
-          className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-border bg-muted/60 px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-        >
-          <GoogleLogo />
-          {googleLoading ? "Connecting to Google..." : "Continue with Google"}
-        </button>
+        {googleConfigured && (
+          <>
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={submitting || googleLoading}
+              className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-border bg-muted/60 px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            >
+              <GoogleLogo />
+              {googleLoading
+                ? "Connecting to Google..."
+                : "Continue with Google"}
+            </button>
 
-        <div className="my-5 flex items-center gap-3">
-          <div className="h-px flex-1 bg-border" />
-          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            or with email
-          </span>
-          <div className="h-px flex-1 bg-border" />
-        </div>
+            <div className="my-5 flex items-center gap-3">
+              <div className="h-px flex-1 bg-border" />
+              <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                or with email
+              </span>
+              <div className="h-px flex-1 bg-border" />
+            </div>
+          </>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

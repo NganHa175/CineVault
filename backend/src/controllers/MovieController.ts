@@ -2,6 +2,12 @@ import type { Request, Response } from "express";
 import { MovieService } from "../services/MovieService";
 import { RecommendationService } from "../services/RecommendationService";
 
+function parsePositiveInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : undefined;
+}
+
 export const MovieController = {
   // GET /api/movies
   async list(req: Request, res: Response) {
@@ -9,8 +15,8 @@ export const MovieController = {
       q: req.query.q?.toString(),
       genre: req.query.genre?.toString(),
       sort: req.query.sort?.toString(),
-      page: req.query.page ? Number(req.query.page) : undefined,
-      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      page: parsePositiveInt(req.query.page),
+      limit: parsePositiveInt(req.query.limit),
       featured:
         req.query.featured === "true"
           ? true
@@ -23,7 +29,7 @@ export const MovieController = {
 
   // GET /api/movies/recommendations
   async recommendations(req: Request, res: Response) {
-    const limit = req.query.limit ? Number(req.query.limit) : 10;
+    const limit = parsePositiveInt(req.query.limit) ?? 10;
     const recommendations = await RecommendationService.getPersonalizedForUser(
       req.user!.userId,
       limit,
@@ -36,7 +42,7 @@ export const MovieController = {
 
   // GET /api/movies/:id/similar
   async similar(req: Request, res: Response) {
-    const limit = req.query.limit ? Number(req.query.limit) : 8;
+    const limit = parsePositiveInt(req.query.limit) ?? 8;
     const similar = await RecommendationService.getSimilarMovies(
       req.params.id as string,
       limit,

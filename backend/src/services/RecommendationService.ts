@@ -186,10 +186,14 @@ function encodeCorpus(items: FeatureMovieInput[]): Map<string, EncodedMovie> {
             .slice(0, 8)
             .map(([term]) => term);
 
-    const directorTokens = item.director
-      .split(/[,/&]/)
-      .map(normalizeToken)
-      .filter(Boolean);
+    const isPlaceholderDirector =
+      /^unknown(\s+director)?$/i.test(item.director.trim());
+    const directorTokens = isPlaceholderDirector
+      ? []
+      : item.director
+          .split(/[,/&]/)
+          .map(normalizeToken)
+          .filter(Boolean);
 
     // Paper Section III-A: extract first 3 primary cast members
     const castTokens = item.castNames
@@ -355,25 +359,27 @@ export const RecommendationService = {
     ]);
 
     if (movies.length === 0) return [];
+    const movieById = new Map(movies.map((m) => [m.id, m]));
 
-    // Seed movies with interaction weights (favorites = 1.5, watch history = 1.0)
+    // Seed movies with interaction weights (favorites = 1.5, watch history = 1.0),
+    // keeping only seeds that are currently PUBLISHED so hidden movies don't poison scoring.
     const seedWeights = new Map<string, number>();
     const completedIds = new Set<string>();
 
     for (const fav of favorites) {
-      if (fav.movieId) {
+      if (fav.movieId && movieById.has(fav.movieId)) {
         seedWeights.set(fav.movieId, (seedWeights.get(fav.movieId) ?? 0) + 1.5);
       }
     }
     for (const h of history) {
-      if (!h.movieId) continue;
+      if (!h.movieId || !movieById.has(h.movieId)) continue;
       seedWeights.set(h.movieId, (seedWeights.get(h.movieId) ?? 0) + 1.0);
       if (h.totalSeconds > 0 && h.progressSeconds / h.totalSeconds >= 0.9) {
         completedIds.add(h.movieId);
       }
     }
 
-    // Cold-start fallback: new users with no history/favorites get top-rated popular titles
+    // Cold-start fallback: new users (or users whose prior seeds are hidden) get top-rated popular titles
     if (seedWeights.size === 0) {
       return movies.slice(0, limit).map((movie) => ({
         movie,
@@ -382,7 +388,6 @@ export const RecommendationService = {
       }));
     }
 
-    const movieById = new Map(movies.map((m) => [m.id, m]));
     const corpus = encodeCorpus(movies.map(toFeatureInput));
 
     const results: PersonalizedRecommendationResult[] = [];

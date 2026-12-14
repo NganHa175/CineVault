@@ -2,8 +2,11 @@
 // Toàn bộ trong 1 transaction: kiểm tra nội dung → trừ ví → ghi giao dịch → cấp quyền xem
 import { prisma } from "../config/prisma";
 import { badRequest, conflict, notFound } from "../utils/httpError";
+import { normalizeMediaUrl } from "../utils/mediaUrl";
 import { mapTxDTO } from "./WalletService";
 import { resolveEpisodeAccess, resolveMovieAccess } from "../utils/price";
+import { lockUserWallet } from "../utils/walletLock";
+import { AccessService } from "./AccessService";
 
 export interface UnlockResult {
   balance: number;
@@ -18,6 +21,9 @@ export const PurchaseService = {
   // POST /api/purchases/unlock { contentType: "MOVIE" | "EPISODE", contentId }
   async unlock(userId: string, input: { contentType: "MOVIE" | "EPISODE"; contentId: string }): Promise<UnlockResult> {
     return prisma.$transaction(async (tx) => {
+      // 0) Khóa dòng ví của user ngay từ đầu để chặn double-spend khi gửi nhiều request cùng lúc
+      const user = await lockUserWallet(tx, userId);
+
       // 1) Tải nội dung + tính giá/độ dài theo cấu hình hiện hành (server tự tính, không tin giá client gửi)
       let price: number;
       let durationHours: number;
@@ -33,6 +39,9 @@ export const PurchaseService = {
         if (!movie || movie.publicationStatus !== "PUBLISHED") {
           throw notFound("Không tìm thấy phim");
         }
+        if (await AccessService.hasActivePremium(userId)) {
+          throw badRequest("Bạn đang có Premium — có thể xem nội dung này mà không cần mở khóa");
+        }
         const access = resolveMovieAccess(movie);
         if (access.accessMode === "FREE") {
           throw badRequest("Nội dung này miễn phí — không cần mở khóa");
@@ -45,11 +54,24 @@ export const PurchaseService = {
           where: { id: input.contentId },
           include: {
             pricePreset: true,
-            season: { include: { defaultPricePreset: true } },
+            season: {
+              include: {
+                defaultPricePreset: true,
+                series: { select: { publicationStatus: true } },
+              },
+            },
           },
         });
-        if (!episode || episode.publicationStatus !== "PUBLISHED") {
+        if (
+          !episode ||
+          episode.publicationStatus !== "PUBLISHED" ||
+          episode.season.publicationStatus !== "PUBLISHED" ||
+          episode.season.series.publicationStatus !== "PUBLISHED"
+        ) {
           throw notFound("Không tìm thấy tập phim");
+        }
+        if (await AccessService.hasActivePremium(userId)) {
+          throw badRequest("Bạn đang có Premium — có thể xem nội dung này mà không cần mở khóa");
         }
         const access = resolveEpisodeAccess(episode, episode.season);
         if (access.accessMode === "FREE") {
@@ -73,9 +95,11 @@ export const PurchaseService = {
         throw conflict("Bạn vẫn còn quyền xem nội dung này (chưa hết hạn)");
       }
 
-      // 3) Kiểm tra và trừ số dư
-      const user = await tx.user.findUnique({ where: { id: userId } });
-      if (!user) throw notFound("Không tìm thấy người dùng");
+      if (price <= 0) {
+        throw badRequest("Nội dung này chưa được cấu hình giá hợp lệ");
+      }
+
+      // 3) Kiểm tra và trừ số dư (dòng ví đã bị khóa ở bước 0)
       if (user.walletBalance < price) {
         throw badRequest(
           `Số dư ví không đủ (cần ${price.toLocaleString("vi-VN")} VND, đang có ${user.walletBalance.toLocaleString("vi-VN")} VND)`,
@@ -84,7 +108,10 @@ export const PurchaseService = {
       const balanceBefore = user.walletBalance;
       const balanceAfter = balanceBefore - price;
 
-      await tx.user.update({ where: { id: userId }, data: { walletBalance: balanceAfter } });
+      await tx.user.update({
+        where: { id: userId },
+        data: { walletBalance: { decrement: price } },
+      });
 
       // 4) Ghi giao dịch ví (append-only)
       const txRecord = await tx.walletTransaction.create({
@@ -102,19 +129,23 @@ export const PurchaseService = {
         },
       });
 
-      // 5) Cấp quyền xem có thời hạn
-      const expiresAt = new Date(Date.now() + durationHours * 3600 * 1000);
-      await tx.contentAccess.create({
-        data: {
-          userId,
-          ...(movieId ? { movieId } : {}),
-          ...(episodeId ? { episodeId } : {}),
-          purchasedAt: new Date(),
-          expiresAt,
-          pricePaid: price,
-          durationHours,
-        },
-      });
+      // 5) Cấp quyền xem có thời hạn — upsert để thuê lại được nội dung đã hết hạn
+      const purchasedAt = new Date();
+      const expiresAt = new Date(purchasedAt.getTime() + durationHours * 3600 * 1000);
+      const accessData = { purchasedAt, expiresAt, pricePaid: price, durationHours };
+      if (movieId) {
+        await tx.contentAccess.upsert({
+          where: { userId_movieId: { userId, movieId } },
+          create: { userId, movieId, ...accessData },
+          update: accessData,
+        });
+      } else if (episodeId) {
+        await tx.contentAccess.upsert({
+          where: { userId_episodeId: { userId, episodeId } },
+          create: { userId, episodeId, ...accessData },
+          update: accessData,
+        });
+      }
 
       return {
         balance: balanceAfter,
@@ -153,7 +184,8 @@ export const PurchaseService = {
             contentId: a.movie.id,
             contentType: "MOVIE" as const,
             title: a.movie.title,
-            posterUrl: a.movie.posterUrl,
+            posterUrl:
+              normalizeMediaUrl(a.movie.posterUrl) ?? a.movie.posterUrl,
             expiresAt: a.expiresAt.toISOString(),
             pricePaid: a.pricePaid,
             durationHours: a.durationHours,
@@ -164,7 +196,9 @@ export const PurchaseService = {
           contentId: ep.id,
           contentType: "EPISODE" as const,
           title: `${ep.season.series.title} — Tập ${ep.episodeNumber}: ${ep.title}`,
-          posterUrl: ep.thumbnailUrl ?? ep.season.series.posterUrl,
+          posterUrl:
+            normalizeMediaUrl(ep.thumbnailUrl ?? ep.season.series.posterUrl) ??
+            ep.season.series.posterUrl,
           expiresAt: a.expiresAt.toISOString(),
           pricePaid: a.pricePaid,
           durationHours: a.durationHours,

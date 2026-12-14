@@ -4,13 +4,14 @@ import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { comparePassword, hashPassword } from "../utils/hash";
 import {
+  accountLocked,
   badRequest,
   conflict,
-  forbidden,
   notFound,
   unauthorized,
 } from "../utils/httpError";
 import { signAccessToken } from "../utils/jwt";
+import { normalizeMediaUrl } from "../utils/mediaUrl";
 
 export interface PremiumInfo {
   status: "ACTIVE" | "EXPIRED" | "NONE";
@@ -56,7 +57,7 @@ export function toUserDTO(u: DbUser, premium: PremiumInfo): UserDTO {
     id: u.id,
     name: u.name,
     email: u.email,
-    avatar: u.avatarUrl ?? undefined,
+    avatar: normalizeMediaUrl(u.avatarUrl),
     role: u.role,
     accountStatus: u.accountStatus,
     walletBalance: u.walletBalance,
@@ -69,6 +70,10 @@ async function verifyGoogleToken(input: {
   credential?: string | undefined;
   accessToken?: string | undefined;
 }): Promise<VerifiedGoogleProfile> {
+  if (!env.GOOGLE_CLIENT_ID) {
+    throw badRequest("Google Sign-In is not configured on this server");
+  }
+
   if (input.credential) {
     const res = await fetch(
       `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(input.credential)}`,
@@ -85,11 +90,7 @@ async function verifyGoogleToken(input: {
       aud?: string;
     };
 
-    if (
-      env.GOOGLE_CLIENT_ID &&
-      payload.aud &&
-      payload.aud !== env.GOOGLE_CLIENT_ID
-    ) {
+    if (!payload.aud || payload.aud !== env.GOOGLE_CLIENT_ID) {
       throw unauthorized("Google token audience mismatch");
     }
 
@@ -109,13 +110,31 @@ async function verifyGoogleToken(input: {
   }
 
   if (input.accessToken) {
-    const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-      headers: { Authorization: `Bearer ${input.accessToken}` },
-    });
-    if (!res.ok) {
+    const [tokenInfoRes, userInfoRes] = await Promise.all([
+      fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(input.accessToken)}`,
+      ),
+      fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${input.accessToken}` },
+      }),
+    ]);
+
+    if (!tokenInfoRes.ok || !userInfoRes.ok) {
       throw unauthorized("Invalid Google access token");
     }
-    const payload = (await res.json()) as {
+
+    const tokenInfo = (await tokenInfoRes.json()) as {
+      aud?: string;
+      azp?: string;
+    };
+    if (
+      tokenInfo.aud !== env.GOOGLE_CLIENT_ID &&
+      tokenInfo.azp !== env.GOOGLE_CLIENT_ID
+    ) {
+      throw unauthorized("Google access token audience mismatch");
+    }
+
+    const payload = (await userInfoRes.json()) as {
       sub?: string;
       email?: string;
       email_verified?: boolean;
@@ -181,7 +200,7 @@ export const AuthService = {
     if (!ok) throw unauthorized("Invalid email or password");
 
     if (user.accountStatus === "LOCKED") {
-      throw forbidden("Your account has been locked by an administrator");
+      throw accountLocked();
     }
 
     const premium = await buildPremiumInfo(user.id);
@@ -219,7 +238,7 @@ export const AuthService = {
       });
     } else {
       if (user.accountStatus === "LOCKED") {
-        throw forbidden("Your account has been locked by an administrator");
+        throw accountLocked();
       }
       if (!user.googleId || (!user.avatarUrl && profile.picture)) {
         user = await prisma.user.update({
@@ -244,7 +263,7 @@ export const AuthService = {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw notFound("User not found");
     if (user.accountStatus === "LOCKED") {
-      throw forbidden("Your account has been locked by an administrator");
+      throw accountLocked();
     }
     const premium = await buildPremiumInfo(user.id);
     return toUserDTO(user, premium);
@@ -256,6 +275,9 @@ export const AuthService = {
   ): Promise<UserDTO> {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
     if (!existing) throw notFound("User not found");
+    if (existing.accountStatus === "LOCKED") {
+      throw accountLocked();
+    }
 
     const updated = await prisma.user.update({
       where: { id: userId },

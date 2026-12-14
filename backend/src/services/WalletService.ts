@@ -3,6 +3,7 @@
 import type { WalletTransaction } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { notFound } from "../utils/httpError";
+import { lockUserWallet } from "../utils/walletLock";
 
 export interface WalletTxDTO {
   id: string;
@@ -71,9 +72,20 @@ export const WalletService = {
   ) {
     const page = Math.max(1, Math.trunc(query.page ?? 1));
     const limit = Math.min(100, Math.max(1, Math.trunc(query.limit ?? 10)));
+    const validTypes = new Set<WalletTransaction["type"]>([
+      "TOP_UP",
+      "MOVIE_UNLOCK",
+      "EPISODE_UNLOCK",
+      "SUBSCRIPTION_PAYMENT",
+      "ADMIN_ADJUSTMENT",
+    ]);
+    const safeType =
+      query.type && validTypes.has(query.type as WalletTransaction["type"])
+        ? (query.type as WalletTransaction["type"])
+        : undefined;
     const where = {
       userId,
-      ...(query.type ? { type: query.type as WalletTransaction["type"] } : {}),
+      ...(safeType ? { type: safeType } : {}),
     };
 
     const [rows, total] = await Promise.all([
@@ -95,15 +107,14 @@ export const WalletService = {
   // POST /api/wallet/topup { amount } — cổng thanh toán giả lập (demo)
   async topUp(userId: string, amount: number) {
     return prisma.$transaction(async (tx) => {
-      const user = await tx.user.findUnique({ where: { id: userId } });
-      if (!user) throw notFound("Không tìm thấy người dùng");
+      const user = await lockUserWallet(tx, userId);
 
       const balanceBefore = user.walletBalance;
       const balanceAfter = balanceBefore + amount;
 
       await tx.user.update({
         where: { id: userId },
-        data: { walletBalance: balanceAfter },
+        data: { walletBalance: { increment: amount } },
       });
 
       const txRecord = await tx.walletTransaction.create({

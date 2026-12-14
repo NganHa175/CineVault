@@ -52,6 +52,9 @@ export default function SubscriptionPage() {
       await refreshUser();
       void queryClient.invalidateQueries({ queryKey: ["wallet"] });
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["movies"] });
+      void queryClient.invalidateQueries({ queryKey: ["series"] });
+      void queryClient.invalidateQueries({ queryKey: ["episodes"] });
       toast.success("CineVault Premium activated! Enjoy unlimited access.");
       setConfirmOpen(false);
     } catch (err) {
