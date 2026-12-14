@@ -161,8 +161,22 @@ function WatchPageContent({
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const totalSeconds = videoDuration ?? fallbackTotalSeconds;
 
-  const resolvedVideoUrl = resolveMediaUrl(content.playbackUrl);
+  const incomingVideoUrl = resolveMediaUrl(content.playbackUrl);
+  // Keep <video src> stable across background refetches that mint fresh ?token= JWTs
+  // (changing src mid-playback forces the browser to reload and pause the video).
+  const [stableVideoUrl, setStableVideoUrl] = useState<string | undefined>(
+    () => incomingVideoUrl,
+  );
+  const incomingBasePath = incomingVideoUrl?.split("?")[0];
+  const stableBasePath = stableVideoUrl?.split("?")[0];
+  if (incomingVideoUrl && incomingBasePath !== stableBasePath) {
+    setStableVideoUrl(incomingVideoUrl);
+  } else if (!incomingVideoUrl && stableVideoUrl) {
+    setStableVideoUrl(undefined);
+  }
+  const resolvedVideoUrl = stableVideoUrl;
   const resolvedPosterImage = resolveMediaUrl(content.image) ?? content.image;
+  const hasAppliedInitialProgressRef = useRef(false);
   const access = getAccess(content.item.id);
   const watchable = canWatch({
     accessMode: content.accessMode,
@@ -545,7 +559,12 @@ function WatchPageContent({
                     if (Number.isFinite(el.duration) && el.duration > 0) {
                       const realDur = Math.floor(el.duration);
                       setVideoDuration(realDur);
-                      if (initialProgress > 0 && initialProgress < realDur - 2) {
+                      if (
+                        !hasAppliedInitialProgressRef.current &&
+                        initialProgress > 0 &&
+                        initialProgress < realDur - 2
+                      ) {
+                        hasAppliedInitialProgressRef.current = true;
                         el.currentTime = initialProgress;
                         setProgress(initialProgress);
                       }
@@ -1275,6 +1294,7 @@ export default function WatchPage() {
     queryKey: ["movies", "detail", movieId],
     queryFn: () => getMovieById(movieId!),
     enabled: Boolean(movieId),
+    staleTime: 5 * 60_000,
     retry: false,
   });
 
@@ -1282,6 +1302,7 @@ export default function WatchPage() {
     queryKey: ["series", "episode-watch", episodeId],
     queryFn: () => getEpisodeWatchDetail(episodeId!),
     enabled: Boolean(episodeId),
+    staleTime: 5 * 60_000,
     retry: false,
   });
 

@@ -17,9 +17,45 @@ import { env } from "../config/env";
 
 const PART_SIZE_BYTES = 16 * 1024 * 1024; // 16 MB S3 multipart chunk size
 const UPLOAD_CONCURRENCY = 3;
+const MAX_OPEN_RANGE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB bounded chunk for open-ended Range: bytes=X-
 
 let s3Client: S3Client | null = null;
 let bucketEnsured = false;
+
+interface CachedObjectMeta {
+  size: number;
+  contentType: string;
+  etag?: string | undefined;
+  cachedAt: number;
+}
+const objectMetaCache = new Map<string, CachedObjectMeta>();
+const META_CACHE_TTL_MS = 5 * 60 * 1000;
+
+async function getObjectMeta(
+  client: S3Client,
+  objectKey: string,
+): Promise<CachedObjectMeta | null> {
+  const cached = objectMetaCache.get(objectKey);
+  if (cached && Date.now() - cached.cachedAt < META_CACHE_TTL_MS) {
+    return cached;
+  }
+  try {
+    const head = await client.send(
+      new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
+    );
+    const meta: CachedObjectMeta = {
+      size: head.ContentLength ?? 0,
+      contentType: head.ContentType || getMimeTypeForFilename(objectKey),
+      etag: head.ETag,
+      cachedAt: Date.now(),
+    };
+    objectMetaCache.set(objectKey, meta);
+    return meta;
+  } catch (err) {
+    if (isNotFoundError(err)) return null;
+    throw err;
+  }
+}
 
 function getClient(): S3Client {
   if (!s3Client) {
@@ -152,6 +188,7 @@ export const StorageService = {
     });
 
     await uploader.done();
+    objectMetaCache.delete(objectKey);
   },
 
   async objectExists(objectKey: string): Promise<boolean> {
@@ -169,6 +206,7 @@ export const StorageService = {
 
   async deleteObject(objectKey: string): Promise<void> {
     if (!this.isS3Enabled()) return;
+    objectMetaCache.delete(objectKey);
     await getClient().send(
       new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
     );
@@ -189,39 +227,60 @@ export const StorageService = {
     const rangeHeader =
       typeof req.headers.range === "string" ? req.headers.range : undefined;
 
+    // Use "private, max-age=3600" for videos: blocks shared proxy/CDN caching while
+    // allowing the viewer's own browser media buffer to cache Range segments smoothly.
     const cacheControl = objectKey.startsWith("videos/")
-      ? "private, no-store"
+      ? "private, max-age=3600"
       : "public, max-age=86400";
 
     try {
       if (req.method === "HEAD") {
-        const head = await client.send(
-          new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
-        );
+        const meta = await getObjectMeta(client, objectKey);
+        if (!meta) return false;
         res.status(200);
         res.setHeader("Accept-Ranges", "bytes");
         res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
         res.setHeader("Cache-Control", cacheControl);
-        res.setHeader(
-          "Content-Type",
-          head.ContentType || getMimeTypeForFilename(objectKey),
-        );
-        if (head.ContentLength != null) {
-          res.setHeader("Content-Length", String(head.ContentLength));
-        }
-        if (head.ETag) res.setHeader("ETag", head.ETag);
+        res.setHeader("Content-Type", meta.contentType);
+        res.setHeader("Content-Length", String(meta.size));
+        if (meta.etag) res.setHeader("ETag", meta.etag);
         res.end();
         return true;
+      }
+
+      // Cap open-ended video Range requests ("bytes=start-") to 8 MB chunks so S3 streams
+      // finish quickly without holding multi-GB backpressured sockets open.
+      let effectiveRange = rangeHeader;
+      if (objectKey.startsWith("videos/") && rangeHeader) {
+        const openRangeMatch = /^bytes=(\d+)-$/i.exec(rangeHeader.trim());
+        if (openRangeMatch?.[1]) {
+          const meta = await getObjectMeta(client, objectKey);
+          if (!meta) return false;
+          if (meta.size > 0) {
+            const start = Number(openRangeMatch[1]);
+            if (start >= meta.size) {
+              res.status(416);
+              res.setHeader("Content-Range", `bytes */${meta.size}`);
+              res.end();
+              return true;
+            }
+            const end = Math.min(
+              meta.size - 1,
+              start + MAX_OPEN_RANGE_CHUNK_BYTES - 1,
+            );
+            effectiveRange = `bytes=${start}-${end}`;
+          }
+        }
       }
 
       const command = new GetObjectCommand({
         Bucket: env.S3_BUCKET,
         Key: objectKey,
-        ...(rangeHeader ? { Range: rangeHeader } : {}),
+        ...(effectiveRange ? { Range: effectiveRange } : {}),
       });
       const data = await client.send(command);
 
-      const isPartial = Boolean(rangeHeader && data.ContentRange);
+      const isPartial = Boolean(effectiveRange && data.ContentRange);
       res.status(isPartial ? 206 : 200);
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
@@ -251,7 +310,12 @@ export const StorageService = {
           bodyStream.destroy();
         }
       };
-      res.on("close", cleanup);
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          cleanup();
+        }
+      });
+      res.on("error", cleanup);
       bodyStream.on("error", () => {
         cleanup();
         if (!res.headersSent) {

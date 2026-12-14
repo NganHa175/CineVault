@@ -118,7 +118,7 @@ export function createApp() {
         res.setHeader("Accept-Ranges", "bytes");
         const ext = path.extname(filePath).toLowerCase();
         if (ext === ".mkv" || ext === ".webm" || ext === ".mp4" || ext === ".m4v" || ext === ".mov") {
-          res.setHeader("Cache-Control", "private, no-store");
+          res.setHeader("Cache-Control", "private, max-age=3600");
         }
         if (ext === ".mkv") {
           res.setHeader("Content-Type", "video/x-matroska");
