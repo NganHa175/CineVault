@@ -1,8 +1,10 @@
 // StorageService — S3-compatible Object Storage layer (RustFS / MinIO / AWS S3 / Cloudflare R2)
 // Supports streaming multipart uploads up to 25GB+ with constant memory and HTTP 206 Range streaming.
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
-import type { Readable } from "node:stream";
+import { pipeline, type Readable } from "node:stream";
 import type { Request, Response } from "express";
 import {
   CreateBucketCommand,
@@ -13,11 +15,12 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { env } from "../config/env";
 
 const PART_SIZE_BYTES = 16 * 1024 * 1024; // 16 MB S3 multipart chunk size
 const UPLOAD_CONCURRENCY = 3;
-const MAX_OPEN_RANGE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB bounded chunk for open-ended Range: bytes=X-
+const MAX_OPEN_RANGE_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB bounded chunk for open-ended Range: bytes=X-
 
 let s3Client: S3Client | null = null;
 let bucketEnsured = false;
@@ -67,6 +70,21 @@ function getClient(): S3Client {
         accessKeyId: env.S3_ACCESS_KEY,
         secretAccessKey: env.S3_SECRET_KEY,
       },
+      requestHandler: new NodeHttpHandler({
+        httpAgent: new http.Agent({
+          keepAlive: true,
+          maxSockets: 256,
+          maxFreeSockets: 32,
+          keepAliveMsecs: 15_000,
+        }),
+        httpsAgent: new https.Agent({
+          keepAlive: true,
+          maxSockets: 256,
+          maxFreeSockets: 32,
+        }),
+        connectionTimeout: 5_000,
+        requestTimeout: 120_000,
+      }),
     });
   }
   return s3Client;
@@ -273,12 +291,33 @@ export const StorageService = {
         }
       }
 
+      const abortController = new AbortController();
+      const abortUpstream = () => {
+        if (!abortController.signal.aborted) {
+          abortController.abort();
+        }
+      };
+      req.on("aborted", abortUpstream);
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          abortUpstream();
+        }
+      });
+
       const command = new GetObjectCommand({
         Bucket: env.S3_BUCKET,
         Key: objectKey,
         ...(effectiveRange ? { Range: effectiveRange } : {}),
       });
-      const data = await client.send(command);
+      const data = await client.send(command, {
+        abortSignal: abortController.signal,
+      });
+
+      const bodyStream = data.Body as Readable | undefined;
+      if (abortController.signal.aborted || res.destroyed) {
+        if (bodyStream && !bodyStream.destroyed) bodyStream.destroy();
+        return true;
+      }
 
       const isPartial = Boolean(effectiveRange && data.ContentRange);
       res.status(isPartial ? 206 : 200);
@@ -299,35 +338,32 @@ export const StorageService = {
         res.setHeader("ETag", data.ETag);
       }
 
-      const bodyStream = data.Body as Readable | undefined;
       if (!bodyStream) {
         res.end();
         return true;
       }
 
-      const cleanup = () => {
-        if (!bodyStream.destroyed) {
-          bodyStream.destroy();
-        }
-      };
-      res.on("close", () => {
-        if (!res.writableEnded) {
-          cleanup();
-        }
-      });
-      res.on("error", cleanup);
-      bodyStream.on("error", () => {
-        cleanup();
-        if (!res.headersSent) {
-          res.status(502).end();
-        } else {
-          res.end();
-        }
-      });
+      abortController.signal.addEventListener(
+        "abort",
+        () => {
+          if (!bodyStream.destroyed) {
+            bodyStream.destroy();
+          }
+        },
+        { once: true },
+      );
 
-      bodyStream.pipe(res);
+      pipeline(bodyStream, res, () => {
+        // Stream completed or client aborted (normal during HTML5 video scrubbing)
+      });
       return true;
     } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.name === "AbortError" || err.name === "CanceledError")
+      ) {
+        return true;
+      }
       if (isNotFoundError(err)) {
         return false;
       }

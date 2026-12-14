@@ -289,8 +289,19 @@ function WatchPageContent({
     if (hasRealVideo && videoRef.current) {
       const video = videoRef.current;
       if (video.paused || video.ended) {
-        void video.play().catch(() => {
-          toast.error("Playback blocked by browser. Click Play to retry.");
+        void video.play().catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === "AbortError") {
+            return;
+          }
+          if (err instanceof DOMException && err.name === "NotAllowedError") {
+            toast.error("Playback blocked by browser. Click Play to retry.");
+            return;
+          }
+          toast.error(
+            err instanceof Error && err.message
+              ? `Could not start playback: ${err.message}`
+              : "Could not start playback. Click Play to retry.",
+          );
         });
       } else {
         video.pause();
