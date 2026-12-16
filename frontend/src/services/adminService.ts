@@ -1,10 +1,12 @@
 import { apiClient } from "./apiClient";
 import type {
   AccessMode,
+  Episode,
   Movie,
   PricePreset,
   PriceSource,
   PublicationStatus,
+  Season,
   Series,
   User,
   WalletTransaction,
@@ -170,9 +172,58 @@ export async function updateEpisodeApi(
     priceSource?: PriceSource;
     customPrice?: number;
     unlockDurationHours: number;
+    playbackUrl?: string;
   },
 ): Promise<void> {
   await apiClient.patch(`/admin/episodes/${episodeId}`, input);
+}
+
+export async function uploadSeriesApi(formData: FormData): Promise<Series> {
+  const { data } = await apiClient.post<{ series: Series }>(
+    "/admin/series/upload",
+    formData,
+    {
+      timeout: 0,
+      headers: { "Content-Type": undefined },
+    },
+  );
+  return data.series;
+}
+
+export async function createSeasonApi(
+  seriesId: string,
+  input: {
+    seasonNumber: number;
+    title: string;
+    overview?: string;
+    airDate?: string;
+    publicationStatus: PublicationStatus;
+    defaultAccessMode: AccessMode;
+    defaultPriceSource?: PriceSource;
+    defaultCustomPrice?: number;
+    defaultUnlockDurationHours: number;
+  },
+): Promise<Season> {
+  const { data } = await apiClient.post<{ season: Season }>(
+    `/admin/series/${seriesId}/seasons`,
+    input,
+  );
+  return data.season;
+}
+
+export async function uploadEpisodeApi(
+  seasonId: string,
+  formData: FormData,
+): Promise<Episode> {
+  const { data } = await apiClient.post<{ episode: Episode }>(
+    `/admin/seasons/${seasonId}/episodes/upload`,
+    formData,
+    {
+      timeout: 0,
+      headers: { "Content-Type": undefined },
+    },
+  );
+  return data.episode;
 }
 
 export async function getPricingSettings(): Promise<{

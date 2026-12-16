@@ -9,7 +9,14 @@ import {
   type MovieDTO,
   type PriceSourceLabel,
 } from "./MovieService";
-import { mapSeries, type SeriesDTO } from "./SeriesService";
+import {
+  mapEpisode,
+  mapSeason,
+  mapSeries,
+  type EpisodeDTO,
+  type SeasonDTO,
+  type SeriesDTO,
+} from "./SeriesService";
 import { mapTxDTO, type WalletTxDTO } from "./WalletService";
 
 export interface AdminTxDTO extends WalletTxDTO {
@@ -461,6 +468,7 @@ export const AdminService = {
       priceSource?: PriceSourceLabel | undefined;
       customPrice?: number | undefined;
       unlockDurationHours: number;
+      playbackUrl?: string | undefined;
     },
   ) {
     const ep = await prisma.episode.findUnique({ where: { id: episodeId } });
@@ -481,8 +489,248 @@ export const AdminService = {
         pricePresetId: priceCols.pricePresetId,
         customPrice: priceCols.customPrice,
         unlockDurationHours: input.unlockDurationHours,
+        ...(input.playbackUrl !== undefined
+          ? { playbackUrl: input.playbackUrl.trim() || null }
+          : {}),
       },
     });
+  },
+
+  async createSeries(input: {
+    title: string;
+    originalTitle?: string | undefined;
+    overview: string;
+    posterUrl: string;
+    backdropUrl?: string | undefined;
+    trailerUrl?: string | undefined;
+    genres: string[];
+    releaseYear: number;
+    director?: string | undefined;
+    cast?: string | undefined;
+    defaultAccessMode: "FREE" | "LOCKED";
+    defaultPriceSource?: PriceSourceLabel | undefined;
+    defaultCustomPrice?: number | undefined;
+    defaultUnlockDurationHours?: number | undefined;
+    publicationStatus: "PUBLISHED" | "HIDDEN";
+    isFeatured?: boolean | undefined;
+    createInitialSeason?: boolean | undefined;
+    initialSeasonTitle?: string | undefined;
+  }): Promise<SeriesDTO> {
+    const priceCols = await resolvePriceColumns({
+      accessMode: input.defaultAccessMode,
+      priceSource: input.defaultPriceSource,
+      customPrice: input.defaultCustomPrice,
+    });
+
+    const castList = input.cast
+      ? input.cast
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((name) => ({ name, role: "Cast" }))
+      : [];
+
+    const unlockHours = input.defaultUnlockDurationHours ?? 48;
+    const shouldCreateSeason = input.createInitialSeason !== false;
+
+    const created = await prisma.series.create({
+      data: {
+        title: input.title.trim(),
+        originalTitle: input.originalTitle?.trim() || null,
+        overview: input.overview.trim(),
+        posterUrl: input.posterUrl,
+        backdropUrl: input.backdropUrl || null,
+        trailerYoutubeId: extractYoutubeId(input.trailerUrl),
+        genres: input.genres,
+        releaseYear: input.releaseYear,
+        director: input.director?.trim() || "Unknown Director",
+        cast: castList,
+        voteAverage: 8.0,
+        popularity: 85.0,
+        isFeatured: input.isFeatured ?? false,
+        publicationStatus: input.publicationStatus,
+        defaultAccessMode: priceCols.accessMode,
+        defaultPricePresetId: priceCols.pricePresetId,
+        defaultCustomPrice: priceCols.customPrice,
+        defaultUnlockDurationHours: unlockHours,
+        ...(shouldCreateSeason
+          ? {
+              seasons: {
+                create: {
+                  seasonNumber: 1,
+                  title: input.initialSeasonTitle?.trim() || "Season 1",
+                  publicationStatus: input.publicationStatus,
+                  defaultAccessMode: priceCols.accessMode,
+                  defaultPricePresetId: priceCols.pricePresetId,
+                  defaultCustomPrice: priceCols.customPrice,
+                  defaultUnlockDurationHours: unlockHours,
+                },
+              },
+            }
+          : {}),
+      },
+      include: {
+        defaultPricePreset: true,
+        seasons: {
+          include: {
+            defaultPricePreset: true,
+            episodes: { include: { pricePreset: true } },
+          },
+        },
+      },
+    });
+
+    const presetSources = await getPresetSources();
+    return mapSeries(created, presetSources, true);
+  },
+
+  async createSeason(
+    seriesId: string,
+    input: {
+      seasonNumber: number;
+      title: string;
+      overview?: string | undefined;
+      airDate?: string | undefined;
+      publicationStatus: "PUBLISHED" | "HIDDEN";
+      defaultAccessMode: "FREE" | "LOCKED";
+      defaultPriceSource?: PriceSourceLabel | undefined;
+      defaultCustomPrice?: number | undefined;
+      defaultUnlockDurationHours: number;
+    },
+  ): Promise<SeasonDTO> {
+    const series = await prisma.series.findUnique({ where: { id: seriesId } });
+    if (!series) throw notFound("Series not found");
+
+    const duplicate = await prisma.season.findUnique({
+      where: {
+        seriesId_seasonNumber: { seriesId, seasonNumber: input.seasonNumber },
+      },
+    });
+    if (duplicate) {
+      throw conflict(
+        `Season ${input.seasonNumber} already exists for "${series.title}"`,
+      );
+    }
+
+    const priceCols = await resolvePriceColumns({
+      accessMode: input.defaultAccessMode,
+      priceSource: input.defaultPriceSource,
+      customPrice: input.defaultCustomPrice,
+    });
+
+    const parsedAirDate = input.airDate ? new Date(input.airDate) : null;
+    const validAirDate =
+      parsedAirDate && !Number.isNaN(parsedAirDate.getTime())
+        ? parsedAirDate
+        : null;
+
+    const created = await prisma.season.create({
+      data: {
+        seriesId,
+        seasonNumber: input.seasonNumber,
+        title: input.title.trim(),
+        overview: input.overview?.trim() || null,
+        airDate: validAirDate,
+        publicationStatus: input.publicationStatus,
+        defaultAccessMode: priceCols.accessMode,
+        defaultPricePresetId: priceCols.pricePresetId,
+        defaultCustomPrice: priceCols.customPrice,
+        defaultUnlockDurationHours: input.defaultUnlockDurationHours,
+      },
+      include: {
+        defaultPricePreset: true,
+        episodes: { include: { pricePreset: true } },
+      },
+    });
+
+    const presetSources = await getPresetSources();
+    return mapSeason(created, presetSources, true);
+  },
+
+  async createEpisode(
+    seasonId: string,
+    input: {
+      episodeNumber: number;
+      title: string;
+      overview: string;
+      durationMinutes: number;
+      playbackUrl: string;
+      thumbnailUrl?: string | undefined;
+      publicationStatus: "PUBLISHED" | "HIDDEN";
+      settingSource: "SEASON" | "OVERRIDE";
+      accessMode?: "FREE" | "LOCKED" | undefined;
+      priceSource?: PriceSourceLabel | undefined;
+      customPrice?: number | undefined;
+      unlockDurationHours?: number | undefined;
+    },
+  ): Promise<EpisodeDTO> {
+    const season = await prisma.season.findUnique({
+      where: { id: seasonId },
+      include: {
+        defaultPricePreset: true,
+        episodes: { include: { pricePreset: true } },
+      },
+    });
+    if (!season) throw notFound("Season not found");
+
+    const duplicate = await prisma.episode.findUnique({
+      where: {
+        seasonId_episodeNumber: {
+          seasonId,
+          episodeNumber: input.episodeNumber,
+        },
+      },
+    });
+    if (duplicate) {
+      throw conflict(
+        `Episode ${input.episodeNumber} already exists in "${season.title}"`,
+      );
+    }
+
+    let overrideData: {
+      accessMode: "FREE" | "LOCKED" | null;
+      pricePresetId: string | null;
+      customPrice: number | null;
+      unlockDurationHours: number | null;
+    } = {
+      accessMode: null,
+      pricePresetId: null,
+      customPrice: null,
+      unlockDurationHours: null,
+    };
+
+    if (input.settingSource === "OVERRIDE") {
+      const priceCols = await resolvePriceColumns({
+        accessMode: input.accessMode ?? "FREE",
+        priceSource: input.priceSource,
+        customPrice: input.customPrice,
+      });
+      overrideData = {
+        accessMode: priceCols.accessMode,
+        pricePresetId: priceCols.pricePresetId,
+        customPrice: priceCols.customPrice,
+        unlockDurationHours: input.unlockDurationHours ?? 24,
+      };
+    }
+
+    const created = await prisma.episode.create({
+      data: {
+        seasonId,
+        episodeNumber: input.episodeNumber,
+        title: input.title.trim(),
+        overview: input.overview.trim(),
+        durationMinutes: input.durationMinutes,
+        playbackUrl: input.playbackUrl.trim(),
+        thumbnailUrl: input.thumbnailUrl || null,
+        publicationStatus: input.publicationStatus,
+        settingSource: input.settingSource,
+        ...overrideData,
+      },
+      include: { pricePreset: true },
+    });
+
+    const presetSources = await getPresetSources();
+    return mapEpisode(season, created, presetSources, "raw");
   },
 
   async getPricing() {

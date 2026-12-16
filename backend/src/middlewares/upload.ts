@@ -48,7 +48,11 @@ const fileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
     return;
   }
 
-  if (file.fieldname === "poster" || file.fieldname === "backdrop") {
+  if (
+    file.fieldname === "poster" ||
+    file.fieldname === "backdrop" ||
+    file.fieldname === "thumbnail"
+  ) {
     if (file.mimetype.startsWith("image/") || ALLOWED_IMAGE_EXTS.has(ext)) {
       cb(null, true);
       return;
@@ -72,6 +76,16 @@ export const uploadMovieMedia = uploader.fields([
   { name: "video", maxCount: 1 },
   { name: "poster", maxCount: 1 },
   { name: "backdrop", maxCount: 1 },
+]);
+
+export const uploadSeriesMedia = uploader.fields([
+  { name: "poster", maxCount: 1 },
+  { name: "backdrop", maxCount: 1 },
+]);
+
+export const uploadEpisodeMedia = uploader.fields([
+  { name: "video", maxCount: 1 },
+  { name: "thumbnail", maxCount: 1 },
 ]);
 
 export const uploadSingleVideo = uploader.single("video");

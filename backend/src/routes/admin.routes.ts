@@ -2,7 +2,12 @@ import express, { Router } from "express";
 import { AdminController } from "../controllers/AdminController";
 import { requireAuth } from "../middlewares/auth";
 import { requireAdmin } from "../middlewares/requireAdmin";
-import { uploadMovieMedia, uploadSingleVideo } from "../middlewares/upload";
+import {
+  uploadEpisodeMedia,
+  uploadMovieMedia,
+  uploadSeriesMedia,
+  uploadSingleVideo,
+} from "../middlewares/upload";
 
 const router = Router();
 const rawChunkParser = express.raw({
@@ -29,7 +34,14 @@ router.post("/movies/upload", uploadMovieMedia, AdminController.uploadMovie);
 router.post("/movies/predict", AdminController.predictMovie);
 router.post("/movies/:id/video", uploadSingleVideo, AdminController.uploadMovieVideo);
 router.patch("/movies/:id", AdminController.updateMovie);
+router.post("/series/upload", uploadSeriesMedia, AdminController.uploadSeries);
+router.post("/series/:seriesId/seasons", AdminController.createSeason);
 router.patch("/series/:id", AdminController.updateSeries);
+router.post(
+  "/seasons/:seasonId/episodes/upload",
+  uploadEpisodeMedia,
+  AdminController.uploadEpisode,
+);
 router.patch("/seasons/:id", AdminController.updateSeason);
 router.patch("/episodes/:id", AdminController.updateEpisode);
 

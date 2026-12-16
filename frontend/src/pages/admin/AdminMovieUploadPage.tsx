@@ -5,7 +5,7 @@ import {
   type ComponentType,
   type DragEvent,
 } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -21,6 +21,7 @@ import {
   Save,
   Sparkles,
   TrendingUp,
+  Tv,
   Upload,
   WifiOff,
   X,
@@ -28,6 +29,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
+import AdminSeriesEpisodeUploadTab from "@/features/admin/AdminSeriesEpisodeUploadTab";
 import {
   buildFileFingerprint,
   cancelChunkUploadSession,
@@ -258,7 +260,22 @@ function loadSavedUploadDraft(): SavedUploadDraft | null {
 
 export default function AdminMovieUploadPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: "movie" | "episode" =
+    searchParams.get("tab") === "episode" ? "episode" : "movie";
   const queryClient = useQueryClient();
+
+  function switchTab(next: "movie" | "episode") {
+    if (isUploading) {
+      toast.info("Pause or cancel the active movie upload before switching tabs");
+      return;
+    }
+    if (next === "movie") {
+      setSearchParams({}, { replace: true });
+    } else {
+      setSearchParams({ tab: "episode" }, { replace: true });
+    }
+  }
 
   const { data: pricingData } = useQuery({
     queryKey: ["admin", "pricing"],
@@ -574,42 +591,92 @@ export default function AdminMovieUploadPage() {
         <ArrowLeft className="h-4 w-4" /> Back to Content
       </button>
 
-      <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="mb-2 flex items-center gap-2">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/15 text-primary">
               <Upload className="h-4 w-4" />
             </span>
             <span className="text-xs font-bold uppercase tracking-[0.18em] text-primary">
-              New release
+              Upload Studio
             </span>
           </div>
-          <h1 className="text-2xl font-bold text-foreground">Upload Movie</h1>
+          <h1 className="text-2xl font-bold text-foreground">
+            {activeTab === "movie"
+              ? "Upload Movie"
+              : "Upload Episode & Season"}
+          </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Add the video, artwork, metadata, and access settings in one place.
+            {activeTab === "movie"
+              ? "Add the video, artwork, metadata, and access settings in one place."
+              : "Create TV series or seasons and upload lossless episode videos up to 25 GB."}
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button
-            variant="secondary"
-            onClick={handleSaveDraft}
-            disabled={isUploading}
-          >
-            <Save className="h-4 w-4" /> Save Draft
-          </Button>
-          <Button onClick={handleUpload} disabled={isUploading}>
-            {isPaused ? (
-              <>
-                <Play className="h-4 w-4" /> Resume Upload
-              </>
-            ) : (
-              <>
-                <Upload className="h-4 w-4" /> Upload Movie
-              </>
-            )}
-          </Button>
-        </div>
+
+        {activeTab === "movie" && (
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              onClick={handleSaveDraft}
+              disabled={isUploading}
+            >
+              <Save className="h-4 w-4" /> Save Draft
+            </Button>
+            <Button onClick={handleUpload} disabled={isUploading}>
+              {isPaused ? (
+                <>
+                  <Play className="h-4 w-4" /> Resume Upload
+                </>
+              ) : (
+                <>
+                  <Upload className="h-4 w-4" /> Upload Movie
+                </>
+              )}
+            </Button>
+          </div>
+        )}
       </div>
+
+      {/* Mode Switcher Tabs: Movie vs Episode / Season */}
+      <div
+        role="tablist"
+        aria-label="Upload content type"
+        className="mb-6 inline-flex rounded-2xl border border-border bg-card p-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "movie"}
+          onClick={() => switchTab("movie")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-colors ${
+            activeTab === "movie"
+              ? "bg-primary text-white shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Film className="h-4 w-4" />
+          Movie
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "episode"}
+          onClick={() => switchTab("episode")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-colors ${
+            activeTab === "episode"
+              ? "bg-primary text-white shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Tv className="h-4 w-4" />
+          Episode / Season
+        </button>
+      </div>
+
+      {activeTab === "episode" ? (
+        <AdminSeriesEpisodeUploadTab presets={presets} />
+      ) : (
+        <>
 
       {(isUploading || isPaused) && (
         <div className="mb-6 rounded-2xl border border-primary/30 bg-primary/5 p-4">
@@ -1220,6 +1287,8 @@ export default function AdminMovieUploadPage() {
           </div>
         </aside>
       </div>
+        </>
+      )}
     </div>
   );
 }

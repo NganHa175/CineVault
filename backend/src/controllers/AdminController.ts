@@ -62,6 +62,55 @@ const updateEpisodeSchema = z.object({
   priceSource: priceSourceEnum.optional(),
   customPrice: z.number().min(0).optional(),
   unlockDurationHours: z.number().int().min(1),
+  playbackUrl: z.string().trim().optional(),
+});
+
+const createSeriesSchema = z.object({
+  title: z.string().trim().min(1, "Series title is required"),
+  originalTitle: z.string().trim().optional(),
+  overview: z.string().trim().min(1, "Overview is required"),
+  posterUrl: z.string().trim().min(1, "Poster is required"),
+  backdropUrl: z.string().trim().optional(),
+  trailerUrl: z.string().trim().optional(),
+  genres: z.array(z.string().trim().min(1)).min(1, "Select at least one genre"),
+  releaseYear: z.number().int().min(1888).max(2100),
+  director: z.string().trim().optional(),
+  cast: z.string().trim().optional(),
+  defaultAccessMode: z.enum(["FREE", "LOCKED"]),
+  defaultPriceSource: priceSourceEnum.optional(),
+  defaultCustomPrice: z.number().min(0).optional(),
+  defaultUnlockDurationHours: z.number().int().min(1).optional(),
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]),
+  isFeatured: z.boolean().optional(),
+  createInitialSeason: z.boolean().optional(),
+  initialSeasonTitle: z.string().trim().optional(),
+});
+
+const createSeasonSchema = z.object({
+  seasonNumber: z.number().int().min(1, "Season number must be at least 1"),
+  title: z.string().trim().min(1, "Season title is required"),
+  overview: z.string().trim().optional(),
+  airDate: z.string().trim().optional(),
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]),
+  defaultAccessMode: z.enum(["FREE", "LOCKED"]),
+  defaultPriceSource: priceSourceEnum.optional(),
+  defaultCustomPrice: z.number().min(0).optional(),
+  defaultUnlockDurationHours: z.number().int().min(1),
+});
+
+const createEpisodeSchema = z.object({
+  episodeNumber: z.number().int().min(1, "Episode number must be at least 1"),
+  title: z.string().trim().min(1, "Episode title is required"),
+  overview: z.string().trim().min(1, "Episode overview is required"),
+  durationMinutes: z.number().int().min(1, "Duration must be at least 1 minute"),
+  playbackUrl: z.string().trim().min(1, "Episode video is required"),
+  thumbnailUrl: z.string().trim().optional(),
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]),
+  settingSource: z.enum(["SEASON", "OVERRIDE"]),
+  accessMode: z.enum(["FREE", "LOCKED"]).optional(),
+  priceSource: priceSourceEnum.optional(),
+  customPrice: z.number().min(0).optional(),
+  unlockDurationHours: z.number().int().min(1).optional(),
 });
 
 const presetSchema = z.object({
@@ -345,6 +394,228 @@ export const AdminController = {
     const data = parse(updateEpisodeSchema, req.body);
     await AdminService.updateEpisode(req.params.id as string, data);
     res.json({ message: "Episode updated" });
+  },
+
+  async uploadSeries(req: Request, res: Response) {
+    const filesMap = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+    const posterFile = filesMap.poster?.[0];
+    const backdropFile = filesMap.backdrop?.[0];
+    const uploadedS3Keys: string[] = [];
+
+    const cleanupFiles = () => {
+      for (const f of [posterFile, backdropFile]) {
+        if (f?.path && fs.existsSync(f.path)) {
+          fs.unlink(f.path, () => undefined);
+        }
+      }
+      for (const key of uploadedS3Keys) {
+        void StorageService.deleteObject(key).catch(() => undefined);
+      }
+    };
+
+    try {
+      const body = req.body as Record<string, unknown>;
+      if (!posterFile) throw badRequest("Series poster image is required");
+
+      if (StorageService.isS3Enabled()) {
+        const posterKey = `images/${posterFile.filename}`;
+        await StorageService.uploadFile(posterFile.path, posterKey, posterFile.mimetype);
+        uploadedS3Keys.push(posterKey);
+        fs.unlink(posterFile.path, () => undefined);
+
+        if (backdropFile) {
+          const backdropKey = `images/${backdropFile.filename}`;
+          await StorageService.uploadFile(backdropFile.path, backdropKey, backdropFile.mimetype);
+          uploadedS3Keys.push(backdropKey);
+          fs.unlink(backdropFile.path, () => undefined);
+        }
+      }
+
+      const posterUrl = `/uploads/images/${posterFile.filename}`;
+      const backdropUrl = backdropFile
+        ? `/uploads/images/${backdropFile.filename}`
+        : undefined;
+
+      let genres: string[] = [];
+      if (typeof body.genres === "string") {
+        try {
+          const parsed = JSON.parse(body.genres) as unknown;
+          genres = Array.isArray(parsed)
+            ? parsed.map(String)
+            : body.genres.split(",").map((g) => g.trim()).filter(Boolean);
+        } catch {
+          genres = body.genres.split(",").map((g) => g.trim()).filter(Boolean);
+        }
+      } else if (Array.isArray(body.genres)) {
+        genres = body.genres.map(String);
+      }
+
+      const data = parse(createSeriesSchema, {
+        title: typeof body.title === "string" ? body.title : "",
+        originalTitle:
+          typeof body.originalTitle === "string" && body.originalTitle.trim()
+            ? body.originalTitle.trim()
+            : undefined,
+        overview: typeof body.overview === "string" ? body.overview : "",
+        posterUrl,
+        backdropUrl,
+        trailerUrl:
+          typeof body.trailerUrl === "string" && body.trailerUrl.trim()
+            ? body.trailerUrl.trim()
+            : undefined,
+        genres,
+        releaseYear: Number(body.releaseYear),
+        director:
+          typeof body.director === "string" && body.director.trim()
+            ? body.director.trim()
+            : undefined,
+        cast:
+          typeof body.cast === "string" && body.cast.trim()
+            ? body.cast.trim()
+            : undefined,
+        defaultAccessMode:
+          body.defaultAccessMode === "LOCKED" ? "LOCKED" : "FREE",
+        defaultPriceSource:
+          body.defaultPriceSource === "PRESET_1" ||
+          body.defaultPriceSource === "PRESET_2" ||
+          body.defaultPriceSource === "CUSTOM"
+            ? body.defaultPriceSource
+            : undefined,
+        defaultCustomPrice:
+          body.defaultCustomPrice !== undefined &&
+          String(body.defaultCustomPrice).trim() !== ""
+            ? Number(body.defaultCustomPrice)
+            : undefined,
+        defaultUnlockDurationHours:
+          body.defaultUnlockDurationHours !== undefined &&
+          String(body.defaultUnlockDurationHours).trim() !== ""
+            ? Number(body.defaultUnlockDurationHours)
+            : undefined,
+        publicationStatus:
+          body.publicationStatus === "HIDDEN" ? "HIDDEN" : "PUBLISHED",
+        isFeatured: body.isFeatured === true || body.isFeatured === "true",
+        createInitialSeason: body.createInitialSeason !== "false",
+        initialSeasonTitle:
+          typeof body.initialSeasonTitle === "string" &&
+          body.initialSeasonTitle.trim()
+            ? body.initialSeasonTitle.trim()
+            : undefined,
+      });
+
+      const series = await AdminService.createSeries(data);
+      res.status(201).json({ message: "Series created successfully", series });
+    } catch (err) {
+      cleanupFiles();
+      throw err;
+    }
+  },
+
+  async createSeason(req: Request, res: Response) {
+    const data = parse(createSeasonSchema, req.body);
+    const season = await AdminService.createSeason(
+      req.params.seriesId as string,
+      data,
+    );
+    res.status(201).json({ message: "Season created successfully", season });
+  },
+
+  async uploadEpisode(req: Request, res: Response) {
+    const filesMap = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+    const videoFile = filesMap.video?.[0];
+    const thumbnailFile = filesMap.thumbnail?.[0];
+    const uploadedS3Keys: string[] = [];
+
+    const cleanupFiles = () => {
+      for (const f of [videoFile, thumbnailFile]) {
+        if (f?.path && fs.existsSync(f.path)) {
+          fs.unlink(f.path, () => undefined);
+        }
+      }
+      for (const key of uploadedS3Keys) {
+        void StorageService.deleteObject(key).catch(() => undefined);
+      }
+    };
+
+    try {
+      const body = req.body as Record<string, unknown>;
+      const preUploadedPlaybackUrl =
+        typeof body.playbackUrl === "string" && body.playbackUrl.trim()
+          ? body.playbackUrl.trim()
+          : undefined;
+
+      if (!videoFile && !preUploadedPlaybackUrl) {
+        throw badRequest("Episode video file is required");
+      }
+
+      if (StorageService.isS3Enabled()) {
+        if (thumbnailFile) {
+          const thumbKey = `images/${thumbnailFile.filename}`;
+          await StorageService.uploadFile(
+            thumbnailFile.path,
+            thumbKey,
+            thumbnailFile.mimetype,
+          );
+          uploadedS3Keys.push(thumbKey);
+          fs.unlink(thumbnailFile.path, () => undefined);
+        }
+        if (videoFile) {
+          const videoKey = `videos/${videoFile.filename}`;
+          await StorageService.uploadFile(
+            videoFile.path,
+            videoKey,
+            videoFile.mimetype,
+          );
+          uploadedS3Keys.push(videoKey);
+          fs.unlink(videoFile.path, () => undefined);
+        }
+      }
+
+      const playbackUrl = videoFile
+        ? `/uploads/videos/${videoFile.filename}`
+        : preUploadedPlaybackUrl!;
+      const thumbnailUrl = thumbnailFile
+        ? `/uploads/images/${thumbnailFile.filename}`
+        : undefined;
+
+      const data = parse(createEpisodeSchema, {
+        episodeNumber: Number(body.episodeNumber),
+        title: typeof body.title === "string" ? body.title : "",
+        overview: typeof body.overview === "string" ? body.overview : "",
+        durationMinutes: Number(body.durationMinutes),
+        playbackUrl,
+        thumbnailUrl,
+        publicationStatus:
+          body.publicationStatus === "HIDDEN" ? "HIDDEN" : "PUBLISHED",
+        settingSource:
+          body.settingSource === "OVERRIDE" ? "OVERRIDE" : "SEASON",
+        accessMode: body.accessMode === "LOCKED" ? "LOCKED" : "FREE",
+        priceSource:
+          body.priceSource === "PRESET_1" ||
+          body.priceSource === "PRESET_2" ||
+          body.priceSource === "CUSTOM"
+            ? body.priceSource
+            : undefined,
+        customPrice:
+          body.customPrice !== undefined &&
+          String(body.customPrice).trim() !== ""
+            ? Number(body.customPrice)
+            : undefined,
+        unlockDurationHours:
+          body.unlockDurationHours !== undefined &&
+          String(body.unlockDurationHours).trim() !== ""
+            ? Number(body.unlockDurationHours)
+            : undefined,
+      });
+
+      const episode = await AdminService.createEpisode(
+        req.params.seasonId as string,
+        data,
+      );
+      res.status(201).json({ message: "Episode uploaded successfully", episode });
+    } catch (err) {
+      cleanupFiles();
+      throw err;
+    }
   },
 
   async getPricing(_req: Request, res: Response) {
