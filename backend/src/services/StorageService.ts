@@ -20,7 +20,17 @@ import { env } from "../config/env";
 
 const PART_SIZE_BYTES = 16 * 1024 * 1024; // 16 MB S3 multipart chunk size
 const UPLOAD_CONCURRENCY = 3;
-const MAX_OPEN_RANGE_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB bounded chunk for open-ended Range: bytes=X-
+// Adaptive chunking for open-ended video Range requests ("bytes=X-"):
+// - The very first request (start = 0) stays small so the moov atom / first frames
+//   arrive quickly (fast time-to-first-frame with faststart MP4).
+// - Later sequential reads use larger chunks so high-bitrate (1080p/4K) playback
+//   needs far fewer S3 round-trips (each round-trip = extra TTFB + possible stall).
+const INITIAL_RANGE_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB
+const SEQUENTIAL_RANGE_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB
+
+function resolveOpenRangeChunkBytes(start: number): number {
+  return start === 0 ? INITIAL_RANGE_CHUNK_BYTES : SEQUENTIAL_RANGE_CHUNK_BYTES;
+}
 
 let s3Client: S3Client | null = null;
 let bucketEnsured = false;
@@ -33,6 +43,20 @@ interface CachedObjectMeta {
 }
 const objectMetaCache = new Map<string, CachedObjectMeta>();
 const META_CACHE_TTL_MS = 5 * 60 * 1000;
+const META_CACHE_MAX_ENTRIES = 1000;
+// De-duplicate concurrent HEAD requests for the same object (many viewers / parallel Range requests)
+const inflightMetaRequests = new Map<string, Promise<CachedObjectMeta | null>>();
+
+function rememberObjectMeta(objectKey: string, meta: CachedObjectMeta) {
+  // Map preserves insertion order -> delete + set moves the key to the "most recent" end (LRU)
+  objectMetaCache.delete(objectKey);
+  objectMetaCache.set(objectKey, meta);
+  while (objectMetaCache.size > META_CACHE_MAX_ENTRIES) {
+    const oldestKey = objectMetaCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    objectMetaCache.delete(oldestKey);
+  }
+}
 
 async function getObjectMeta(
   client: S3Client,
@@ -42,22 +66,31 @@ async function getObjectMeta(
   if (cached && Date.now() - cached.cachedAt < META_CACHE_TTL_MS) {
     return cached;
   }
-  try {
-    const head = await client.send(
-      new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
-    );
-    const meta: CachedObjectMeta = {
-      size: head.ContentLength ?? 0,
-      contentType: head.ContentType || getMimeTypeForFilename(objectKey),
-      etag: head.ETag,
-      cachedAt: Date.now(),
-    };
-    objectMetaCache.set(objectKey, meta);
-    return meta;
-  } catch (err) {
-    if (isNotFoundError(err)) return null;
-    throw err;
-  }
+  const inflight = inflightMetaRequests.get(objectKey);
+  if (inflight) return inflight;
+
+  const request = (async () => {
+    try {
+      const head = await client.send(
+        new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
+      );
+      const meta: CachedObjectMeta = {
+        size: head.ContentLength ?? 0,
+        contentType: head.ContentType || getMimeTypeForFilename(objectKey),
+        etag: head.ETag,
+        cachedAt: Date.now(),
+      };
+      rememberObjectMeta(objectKey, meta);
+      return meta;
+    } catch (err) {
+      if (isNotFoundError(err)) return null;
+      throw err;
+    } finally {
+      inflightMetaRequests.delete(objectKey);
+    }
+  })();
+  inflightMetaRequests.set(objectKey, request);
+  return request;
 }
 
 function getClient(): S3Client {
@@ -266,7 +299,7 @@ export const StorageService = {
         return true;
       }
 
-      // Cap open-ended video Range requests ("bytes=start-") to 8 MB chunks so S3 streams
+      // Cap open-ended video Range requests ("bytes=start-") to adaptive chunks so S3 streams
       // finish quickly without holding multi-GB backpressured sockets open.
       let effectiveRange = rangeHeader;
       if (objectKey.startsWith("videos/") && rangeHeader) {
@@ -284,7 +317,7 @@ export const StorageService = {
             }
             const end = Math.min(
               meta.size - 1,
-              start + MAX_OPEN_RANGE_CHUNK_BYTES - 1,
+              start + resolveOpenRangeChunkBytes(start) - 1,
             );
             effectiveRange = `bytes=${start}-${end}`;
           }

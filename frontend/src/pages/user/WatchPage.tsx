@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -94,6 +94,62 @@ const SUBTITLE_OPTIONS: { value: SubtitleOption; label: string }[] = [
   { value: "VI", label: "Tiếng Việt" },
 ];
 
+// --- Playback tuning -------------------------------------------------------
+const PROGRESS_SAVE_INTERVAL_SECONDS = 10;
+const RESUME_MIN_SECONDS = 5;
+const NEXT_EPISODE_PREFETCH_SECONDS = 45;
+const MAX_STREAM_RECOVERY_ATTEMPTS = 4;
+const STALL_RECOVERY_TIMEOUT_MS = 15_000;
+const RECOVERY_RESET_AFTER_MS = 30_000;
+const MEDIA_TOKEN_REFRESH_MARGIN_MS = 60_000;
+const WATCH_DETAIL_STALE_MS = 5 * 60_000;
+
+interface WatchLocationState {
+  autoStart?: boolean;
+}
+
+/**
+ * Decide where playback should resume:
+ * - Ignore tiny offsets (< 5s) -> start from the beginning.
+ * - If the viewer already reached the end credits (last 5% / last 10s) -> restart from 0
+ *   instead of resuming into the credits.
+ */
+function resolveResumePoint(savedSeconds: number, durationSeconds: number) {
+  if (!Number.isFinite(savedSeconds) || savedSeconds < RESUME_MIN_SECONDS) {
+    return 0;
+  }
+  if (durationSeconds > 0) {
+    const creditsTail = Math.max(10, durationSeconds * 0.05);
+    if (durationSeconds - savedSeconds <= creditsTail) return 0;
+  }
+  return Math.floor(savedSeconds);
+}
+
+/** Read the `exp` claim of the signed `?token=` stream JWT (no verification, client hint only). */
+function getMediaTokenExpiryMs(url?: string): number | null {
+  if (!url) return null;
+  try {
+    const token = new URL(url, window.location.origin).searchParams.get(
+      "token",
+    );
+    const payloadPart = token?.split(".")[1];
+    if (!payloadPart) return null;
+    const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+    return typeof payload.exp === "number" ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function isMediaTokenStale(url?: string) {
+  const expiresAt = getMediaTokenExpiryMs(url);
+  return (
+    expiresAt !== null && expiresAt - Date.now() < MEDIA_TOKEN_REFRESH_MARGIN_MS
+  );
+}
+
 function formatTime(seconds: number) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(safeSeconds / 3600);
@@ -145,10 +201,14 @@ function WatchPageContent({
   content,
   initialProgress,
   similarMovies,
+  autoStart,
+  refreshPlaybackUrl,
 }: {
   content: ResolvedContent;
   initialProgress: number;
   similarMovies: SimilarMovieItem[];
+  autoStart: boolean;
+  refreshPlaybackUrl: () => Promise<string | undefined>;
 }) {
   const { canWatch, currentUser, getAccess, hasPremium, isAuthenticated } =
     useAuth();
@@ -191,7 +251,7 @@ function WatchPageContent({
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(75);
   const [progress, setProgress] = useState(() =>
-    initialProgress < fallbackTotalSeconds ? initialProgress : 0,
+    resolveResumePoint(initialProgress, fallbackTotalSeconds),
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoplay, setAutoplay] = useState(true);
@@ -205,6 +265,20 @@ function WatchPageContent({
 
   const progressRef = useRef(progress);
   const lastSavedRef = useRef<number>(0);
+  // Seek-bar scrubbing: only update the UI while dragging, seek the <video> once on release
+  const isScrubbingRef = useRef(false);
+  // Viewer's intent to keep playing (survives network errors / reloads)
+  const playIntentRef = useRef(false);
+  // Stream recovery state (network drop, stalled socket, expired stream token)
+  const pendingResumeRef = useRef<{ time: number; play: boolean } | null>(
+    null,
+  );
+  const recoveryAttemptsRef = useRef(0);
+  const lastRecoveryAtRef = useRef(0);
+  const recoveryTimerRef = useRef<number | null>(null);
+  const stallTimerRef = useRef<number | null>(null);
+  const hasAutoStartedRef = useRef(false);
+  const prefetchedNextEpisodeRef = useRef(false);
 
   useEffect(() => {
     progressRef.current = progress;
@@ -240,6 +314,8 @@ function WatchPageContent({
     (seconds: number) => {
       const safeSec = Math.floor(seconds);
       if (!isAuthenticated || totalSeconds <= 0 || safeSec <= 0) return;
+      // Skip duplicate writes (pause + pointerup + unmount often report the same second)
+      if (safeSec === lastSavedRef.current) return;
       lastSavedRef.current = safeSec;
       void saveWatchProgressApi({
         contentType: content.contentType,
@@ -270,25 +346,123 @@ function WatchPageContent({
     video.playbackRate = playbackSpeed;
   }, [playbackSpeed, hasRealVideo]);
 
-  // Auto-recover video stream at the last watched second after a transient network drop
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Reload the stream and resume at the last known position.
+   * - Refreshes the signed stream URL when its token is (almost) expired, or from the
+   *   2nd attempt on (the token may have been rejected with 403).
+   * - Keeps the viewer's play/pause intent.
+   */
+  const recoverStream = useCallback(
+    async (options: { forceRefresh?: boolean } = {}) => {
+      const video = videoRef.current;
+      if (!video || !hasRealVideo) return false;
+      if (recoveryAttemptsRef.current >= MAX_STREAM_RECOVERY_ATTEMPTS) {
+        return false;
+      }
+      const attempt = ++recoveryAttemptsRef.current;
+      lastRecoveryAtRef.current = Date.now();
+      clearStallTimer();
+
+      const resumeAt =
+        Number.isFinite(video.currentTime) && video.currentTime > 0
+          ? video.currentTime
+          : progressRef.current;
+      pendingResumeRef.current = {
+        time: resumeAt,
+        play: playIntentRef.current,
+      };
+      setVideoError(null);
+      setIsBuffering(true);
+
+      let nextUrl = resolvedVideoUrl;
+      if (
+        options.forceRefresh ||
+        attempt >= 2 ||
+        isMediaTokenStale(resolvedVideoUrl)
+      ) {
+        try {
+          nextUrl = resolveMediaUrl(await refreshPlaybackUrl()) ?? nextUrl;
+        } catch {
+          // API unreachable -> retry with the current URL
+        }
+      }
+
+      if (nextUrl && nextUrl !== resolvedVideoUrl) {
+        // Changing src makes the browser reload the media element automatically
+        setStableVideoUrl(nextUrl);
+      } else {
+        videoRef.current?.load();
+      }
+      return true;
+    },
+    [clearStallTimer, hasRealVideo, refreshPlaybackUrl, resolvedVideoUrl],
+  );
+
+  const recoverStreamRef = useRef(recoverStream);
+  useEffect(() => {
+    recoverStreamRef.current = recoverStream;
+  }, [recoverStream]);
+
+  /** Retry with exponential backoff: 1s, 2s, 4s, 8s. Returns false when out of attempts. */
+  const scheduleRecovery = useCallback(
+    (options: { forceRefresh?: boolean } = {}) => {
+      if (recoveryAttemptsRef.current >= MAX_STREAM_RECOVERY_ATTEMPTS) {
+        return false;
+      }
+      if (recoveryTimerRef.current !== null) return true;
+      const delay = Math.min(8000, 1000 * 2 ** recoveryAttemptsRef.current);
+      setIsBuffering(true);
+      recoveryTimerRef.current = window.setTimeout(() => {
+        recoveryTimerRef.current = null;
+        if (!navigator.onLine) return; // the "online" listener resumes later
+        void recoverStreamRef.current(options);
+      }, delay);
+      return true;
+    },
+    [],
+  );
+
+  // Clear pending timers on unmount
+  useEffect(() => {
+    return () => {
+      if (recoveryTimerRef.current !== null) {
+        window.clearTimeout(recoveryTimerRef.current);
+      }
+      if (stallTimerRef.current !== null) {
+        window.clearTimeout(stallTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-recover the stream at the last watched second once the network comes back
   useEffect(() => {
     if (!hasRealVideo) return;
     function handleOnline() {
       const video = videoRef.current;
-      if (!video || !isBuffering) return;
-      const resumeAt = progressRef.current;
-      video.load();
-      video.currentTime = resumeAt;
-      void video.play().catch(() => undefined);
+      if (!video) return;
+      const broken =
+        Boolean(video.error) ||
+        (playIntentRef.current && video.readyState < 3);
+      if (!broken) return;
+      recoveryAttemptsRef.current = 0;
+      void recoverStreamRef.current();
     }
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
-  }, [hasRealVideo, isBuffering]);
+  }, [hasRealVideo]);
 
   const togglePlay = useCallback(() => {
     if (hasRealVideo && videoRef.current) {
       const video = videoRef.current;
       if (video.paused || video.ended) {
+        playIntentRef.current = true;
         void video.play().catch((err: unknown) => {
           if (err instanceof DOMException && err.name === "AbortError") {
             return;
@@ -304,6 +478,7 @@ function WatchPageContent({
           );
         });
       } else {
+        playIntentRef.current = false;
         video.pause();
       }
       return;
@@ -328,6 +503,32 @@ function WatchPageContent({
     },
     [hasRealVideo, persistProgress, totalSeconds],
   );
+
+  /** Seek-bar drag: move the thumb only (no network work until the drag ends). */
+  const previewScrub = useCallback(
+    (targetSec: number) => {
+      isScrubbingRef.current = true;
+      const clamped = Math.min(totalSeconds, Math.max(0, targetSec));
+      progressRef.current = clamped;
+      setProgress(clamped);
+    },
+    [totalSeconds],
+  );
+
+  /** Drag released: perform exactly one real seek (one Range request) and persist. */
+  const commitScrub = useCallback(() => {
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
+    const video = videoRef.current;
+    if (
+      hasRealVideo &&
+      video &&
+      Math.abs(video.currentTime - progressRef.current) < 1
+    ) {
+      return; // plain click on the thumb, nothing to seek
+    }
+    seekTo(progressRef.current);
+  }, [hasRealVideo, seekTo]);
 
   const seekBy = useCallback(
     (amount: number) => {
@@ -369,7 +570,9 @@ function WatchPageContent({
           setIsPlaying(false);
           if (autoplay && content.nextEpisode) {
             toast.info(`Up next: ${content.nextEpisode.title}`);
-            navigate(`/watch/episode/${content.nextEpisode.id}`);
+            navigate(`/watch/episode/${content.nextEpisode.id}`, {
+              state: { autoStart: true } satisfies WatchLocationState,
+            });
           }
           return totalSeconds;
         }
@@ -389,6 +592,48 @@ function WatchPageContent({
     totalSeconds,
     watchable,
   ]);
+
+  // Flush progress when the tab is hidden / closed (unmount cleanup does not run on tab close)
+  useEffect(() => {
+    function flushProgress() {
+      const video = videoRef.current;
+      const current =
+        video && hasRealVideo ? video.currentTime : progressRef.current;
+      if (current > 0) persistProgressRef.current(current);
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") flushProgress();
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", flushProgress);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", flushProgress);
+    };
+  }, [hasRealVideo]);
+
+  // Prefetch the next episode's watch detail shortly before the end so "Up next"
+  // opens instantly (no "Loading player..." gap between episodes).
+  useEffect(() => {
+    const next = content.nextEpisode;
+    if (!next || prefetchedNextEpisodeRef.current || !watchable) return;
+    if (totalSeconds - progress > NEXT_EPISODE_PREFETCH_SECONDS) return;
+    prefetchedNextEpisodeRef.current = true;
+    void queryClient.prefetchQuery({
+      queryKey: ["series", "episode-watch", next.id],
+      queryFn: () => getEpisodeWatchDetail(next.id),
+      staleTime: WATCH_DETAIL_STALE_MS,
+    });
+  }, [content.nextEpisode, progress, queryClient, totalSeconds, watchable]);
+
+  const goToNextEpisode = useCallback(
+    (episodeId: string) => {
+      navigate(`/watch/episode/${episodeId}`, {
+        state: { autoStart: true } satisfies WatchLocationState,
+      });
+    },
+    [navigate],
+  );
 
   // Save latest progress & refresh history cache only once when leaving the watch page
   useEffect(() => {
@@ -533,6 +778,7 @@ function WatchPageContent({
             {content.nextEpisode && (
               <Link
                 to={`/watch/episode/${content.nextEpisode.id}`}
+                state={{ autoStart: true } satisfies WatchLocationState}
                 className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
               >
                 Next: E{content.nextEpisode.episodeNumber} ·{" "}
@@ -570,36 +816,105 @@ function WatchPageContent({
                     if (Number.isFinite(el.duration) && el.duration > 0) {
                       const realDur = Math.floor(el.duration);
                       setVideoDuration(realDur);
-                      if (
-                        !hasAppliedInitialProgressRef.current &&
-                        initialProgress > 0 &&
-                        initialProgress < realDur - 2
-                      ) {
+                      const pendingResume = pendingResumeRef.current;
+                      if (pendingResume) {
+                        // Stream was reloaded after a network error / token refresh
+                        pendingResumeRef.current = null;
                         hasAppliedInitialProgressRef.current = true;
-                        el.currentTime = initialProgress;
-                        setProgress(initialProgress);
+                        el.currentTime = Math.min(pendingResume.time, realDur);
+                        if (pendingResume.play) {
+                          void el.play().catch(() => undefined);
+                        }
+                      } else if (!hasAppliedInitialProgressRef.current) {
+                        hasAppliedInitialProgressRef.current = true;
+                        const resumeAt = resolveResumePoint(
+                          initialProgress,
+                          realDur,
+                        );
+                        el.currentTime = resumeAt;
+                        setProgress(resumeAt);
                       }
+                    }
+                    if (autoStart && !hasAutoStartedRef.current) {
+                      hasAutoStartedRef.current = true;
+                      playIntentRef.current = true;
+                      void el.play().catch((err: unknown) => {
+                        if (
+                          err instanceof DOMException &&
+                          err.name === "NotAllowedError"
+                        ) {
+                          // Browser autoplay policy: start muted rather than not at all
+                          el.muted = true;
+                          setIsMuted(true);
+                          void el
+                            .play()
+                            .then(() =>
+                              toast.info("Autoplay started muted. Press M to unmute."),
+                            )
+                            .catch(() => {
+                              playIntentRef.current = false;
+                            });
+                        }
+                      });
                     }
                   }}
                   onTimeUpdate={(event) => {
+                    clearStallTimer();
+                    if (
+                      recoveryAttemptsRef.current > 0 &&
+                      Date.now() - lastRecoveryAtRef.current >
+                        RECOVERY_RESET_AFTER_MS
+                    ) {
+                      recoveryAttemptsRef.current = 0;
+                    }
+                    // While the viewer drags the seek bar (or the stream is being reloaded),
+                    // keep the thumb where it is instead of jumping to 0 / the old position
+                    if (isScrubbingRef.current || pendingResumeRef.current) return;
                     const sec = Math.floor(event.currentTarget.currentTime);
                     setProgress(sec);
-                    if (Math.abs(sec - lastSavedRef.current) >= 10) {
+                    if (
+                      Math.abs(sec - lastSavedRef.current) >=
+                      PROGRESS_SAVE_INTERVAL_SECONDS
+                    ) {
                       persistProgress(sec);
                     }
                   }}
                   onPlay={() => {
+                    playIntentRef.current = true;
                     setVideoError(null);
                     setIsPlaying(true);
                     setIsBuffering(false);
                   }}
                   onPlaying={() => {
+                    clearStallTimer();
                     setVideoError(null);
                     setIsBuffering(false);
                   }}
-                  onWaiting={() => setIsBuffering(true)}
-                  onStalled={() => setIsBuffering(true)}
+                  onWaiting={() => {
+                    setIsBuffering(true);
+                    // Watchdog: a socket that stays stuck for too long is reopened
+                    clearStallTimer();
+                    stallTimerRef.current = window.setTimeout(() => {
+                      stallTimerRef.current = null;
+                      const video = videoRef.current;
+                      if (
+                        video &&
+                        playIntentRef.current &&
+                        video.readyState < 3 &&
+                        navigator.onLine
+                      ) {
+                        void recoverStreamRef.current();
+                      }
+                    }, STALL_RECOVERY_TIMEOUT_MS);
+                  }}
+                  onStalled={(event) => {
+                    const el = event.currentTarget;
+                    // "stalled" also fires while paused with preload; only show a spinner
+                    // when playback is actually starved of data.
+                    if (!el.paused && el.readyState < 3) setIsBuffering(true);
+                  }}
                   onPause={() => {
+                    clearStallTimer();
                     setIsPlaying(false);
                     setIsBuffering(false);
                     if (videoRef.current) {
@@ -607,17 +922,27 @@ function WatchPageContent({
                     }
                   }}
                   onEnded={() => {
+                    playIntentRef.current = false;
                     setIsPlaying(false);
                     persistProgress(totalSeconds);
                     if (autoplay && content.nextEpisode) {
                       toast.info(`Up next: ${content.nextEpisode.title}`);
-                      navigate(`/watch/episode/${content.nextEpisode.id}`);
+                      goToNextEpisode(content.nextEpisode.id);
                     }
                   }}
                   onError={(event) => {
                     setIsPlaying(false);
-                    setIsBuffering(false);
                     const code = event.currentTarget.error?.code;
+                    // Transient failures -> retry silently with backoff before showing an error:
+                    // 2 = MEDIA_ERR_NETWORK; 4 can also be an HTTP 403 from an expired stream token.
+                    const tokenStale = isMediaTokenStale(resolvedVideoUrl);
+                    if (
+                      (code === 2 || (code === 4 && tokenStale)) &&
+                      scheduleRecovery({ forceRefresh: tokenStale })
+                    ) {
+                      return;
+                    }
+                    setIsBuffering(false);
                     let detail =
                       "Could not play this video in your browser. If the file uses MKV, HEVC/H.265, or AC3/DTS audio, open or download the direct lossless file below.";
                     if (code === 2) {
@@ -697,12 +1022,8 @@ function WatchPageContent({
                           <button
                             type="button"
                             onClick={() => {
-                              setVideoError(null);
-                              const video = videoRef.current;
-                              if (video) {
-                                video.load();
-                                void video.play().catch(() => undefined);
-                              }
+                              recoveryAttemptsRef.current = 0;
+                              void recoverStream({ forceRefresh: true });
                             }}
                             className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white transition hover:bg-primary/90"
                           >
@@ -787,12 +1108,17 @@ function WatchPageContent({
                           max={totalSeconds}
                           value={Math.min(progress, totalSeconds)}
                           onChange={(event) =>
-                            seekTo(Number(event.target.value), false)
+                            previewScrub(Number(event.target.value))
                           }
-                          onPointerUp={() =>
-                            persistProgress(progressRef.current)
-                          }
-                          onKeyUp={() => persistProgress(progressRef.current)}
+                          onPointerDown={() => {
+                            isScrubbingRef.current = true;
+                            // Commit even if the pointer is released outside the slider
+                            window.addEventListener("pointerup", commitScrub, {
+                              once: true,
+                            });
+                          }}
+                          onKeyUp={commitScrub}
+                          onBlur={commitScrub}
                           className="relative z-10 h-2 w-full cursor-pointer appearance-none bg-transparent accent-primary"
                         />
                       </div>
@@ -829,9 +1155,7 @@ function WatchPageContent({
                           <PlayerIconButton
                             label={`Next episode: ${content.nextEpisode.title}`}
                             onClick={() =>
-                              navigate(
-                                `/watch/episode/${content.nextEpisode!.id}`,
-                              )
+                              goToNextEpisode(content.nextEpisode!.id)
                             }
                           >
                             <SkipForward className="h-5 w-5" />
@@ -1298,6 +1622,10 @@ function WatchPageContent({
 
 export default function WatchPage() {
   const { movieId, episodeId } = useParams();
+  const location = useLocation();
+  const autoStart = Boolean(
+    (location.state as WatchLocationState | null)?.autoStart,
+  );
   const { currentUser, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
@@ -1305,7 +1633,7 @@ export default function WatchPage() {
     queryKey: ["movies", "detail", movieId],
     queryFn: () => getMovieById(movieId!),
     enabled: Boolean(movieId),
-    staleTime: 5 * 60_000,
+    staleTime: WATCH_DETAIL_STALE_MS,
     retry: false,
   });
 
@@ -1313,9 +1641,24 @@ export default function WatchPage() {
     queryKey: ["series", "episode-watch", episodeId],
     queryFn: () => getEpisodeWatchDetail(episodeId!),
     enabled: Boolean(episodeId),
-    staleTime: 5 * 60_000,
+    staleTime: WATCH_DETAIL_STALE_MS,
     retry: false,
   });
+
+  const { refetch: refetchMovie } = movieQuery;
+  const { refetch: refetchEpisode } = episodeQuery;
+  // Re-fetch the detail to mint a fresh signed stream URL (used by stream recovery)
+  const refreshPlaybackUrl = useCallback(async () => {
+    if (movieId) {
+      const { data } = await refetchMovie();
+      return data?.playbackUrl;
+    }
+    if (episodeId) {
+      const { data } = await refetchEpisode();
+      return data?.episode.playbackUrl;
+    }
+    return undefined;
+  }, [episodeId, movieId, refetchEpisode, refetchMovie]);
 
   const similarMoviesQuery = useQuery({
     queryKey: ["movies", "similar", movieId],
@@ -1422,6 +1765,8 @@ export default function WatchPage() {
       content={content}
       initialProgress={initialProgress}
       similarMovies={similarMoviesQuery.data ?? []}
+      autoStart={autoStart}
+      refreshPlaybackUrl={refreshPlaybackUrl}
     />
   );
 }
