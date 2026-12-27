@@ -1,4 +1,6 @@
-// Shared media URL normalizer & short-lived signed video stream URL builder
+// Shared media URL normalizer & short-lived signed / S3 Pre-signed video stream URL builder
+import { env } from "../config/env";
+import { StorageService } from "../services/StorageService";
 import { signMediaToken } from "./jwt";
 
 const LOCAL_UPLOAD_URL_RE =
@@ -39,6 +41,48 @@ export function resolvePlaybackUrl(
   if (normalized.startsWith("/uploads/videos/")) {
     const cleanPath = normalized.split("?")[0] ?? normalized;
     const objectKey = cleanPath.slice("/uploads/".length);
+    const token = signMediaToken(objectKey, visibility.userId);
+    return `${cleanPath}?token=${encodeURIComponent(token)}`;
+  }
+
+  return normalized;
+}
+
+/**
+ * Async variant that issues a direct short-lived S3 Pre-signed URL when Object Storage
+ * is directly reachable by the browser (offloading 100% of video bytes from Node.js).
+ * Automatically falls back to the signed `/uploads/videos/<file>?token=<jwt>` URL otherwise.
+ */
+export async function resolvePlaybackUrlAsync(
+  rawUrl: string | null | undefined,
+  visibility: PlaybackVisibility = "omit",
+  options?: { reqHostname?: string | undefined },
+): Promise<string | undefined> {
+  if (visibility === "omit") return undefined;
+  const normalized = normalizeMediaUrl(rawUrl);
+  if (!normalized) return undefined;
+  if (visibility === "raw") return normalized;
+  if (!visibility.canWatch) return undefined;
+
+  if (normalized.startsWith("/uploads/videos/")) {
+    const cleanPath = normalized.split("?")[0] ?? normalized;
+    const objectKey = cleanPath.slice("/uploads/".length);
+
+    if (StorageService.shouldUsePresignedUrl(options?.reqHostname)) {
+      try {
+        const presigned = await StorageService.getPresignedGetUrl(
+          objectKey,
+          env.MEDIA_TOKEN_TTL_SECONDS,
+        );
+        if (presigned) return presigned;
+      } catch (err) {
+        console.warn(
+          "[mediaUrl] Failed to generate S3 pre-signed URL, falling back to signed proxy:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+
     const token = signMediaToken(objectKey, visibility.userId);
     return `${cleanPath}?token=${encodeURIComponent(token)}`;
   }

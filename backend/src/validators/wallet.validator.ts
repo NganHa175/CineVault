@@ -10,6 +10,10 @@ export const topUpSchema = z.object({
     .max(50_000_000, "Nạp tối đa 50.000.000 VND mỗi lần"),
 });
 
+export const zaloPayQuerySchema = z.object({
+  appTransId: z.string().trim().min(1, "Thiếu mã đơn hàng ZaloPay"),
+});
+
 export const unlockSchema = z.object({
   contentType: z.enum(["MOVIE", "EPISODE"]),
   contentId: z.string().min(1, "Thiếu contentId"),

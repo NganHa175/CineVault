@@ -16,6 +16,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
+import {
+  DetailPageSkeleton,
+  HorizontalRowSkeleton,
+  SkeletonImage,
+} from "@/components/ui/Skeleton";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
 import TrailerModal from "@/features/movies/TrailerModal";
 import UnlockModal from "@/features/movies/UnlockModal";
 import MovieCard from "@/features/movies/MovieCard";
@@ -43,7 +49,7 @@ export default function MovieDetailPage() {
     retry: false,
   });
 
-  const { data: similar = [] } = useQuery({
+  const { data: similar = [], isLoading: loadingSimilar } = useQuery({
     queryKey: ["movies", "similar", movieId],
     queryFn: () => getSimilarMovies(movieId!, 8),
     enabled: Boolean(movieId),
@@ -69,11 +75,7 @@ export default function MovieDetailPage() {
   });
 
   if (isLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-24 text-center text-sm text-muted-foreground">
-        Loading movie details...
-      </div>
-    );
+    return <DetailPageSkeleton />;
   }
 
   if (!movie) {
@@ -126,10 +128,14 @@ export default function MovieDetailPage() {
         className="relative w-full overflow-hidden"
         style={{ maxHeight: "520px" }}
       >
-        <img
-          src={movie.backdropUrl ?? movie.posterUrl}
+        <SkeletonImage
+          src={
+            resolveMediaUrl(movie.backdropUrl ?? movie.posterUrl) ??
+            (movie.backdropUrl ?? movie.posterUrl)
+          }
           alt=""
-          className="w-full h-[520px] object-cover"
+          loading="eager"
+          wrapperClassName="w-full h-[520px]"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-background via-background/60 to-transparent" />
         <div className="absolute inset-0 bg-gradient-to-r from-background/80 to-transparent" />
@@ -149,10 +155,11 @@ export default function MovieDetailPage() {
           {/* Poster */}
           <div className="flex-shrink-0">
             <div className="relative w-40 md:w-52 rounded-2xl overflow-hidden border border-border shadow-2xl">
-              <img
-                src={movie.posterUrl}
+              <SkeletonImage
+                src={resolveMediaUrl(movie.posterUrl) ?? movie.posterUrl}
                 alt={movie.title}
-                className="w-full aspect-[2/3] object-cover"
+                loading="eager"
+                wrapperClassName="w-full aspect-[2/3]"
               />
               {isLocked && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/30">
@@ -313,36 +320,42 @@ export default function MovieDetailPage() {
         )}
 
         {/* Similar (Content-Based KNN) */}
-        {similar.length > 0 && (
-          <section className="mt-12">
-            <HorizontalScroll
-              title="Similar Movies"
-              subtitle="Ranked by content similarity (genres, director, cast & storyline)"
-            >
-              {similar.map((item) => (
-                <div
-                  key={item.movie.id}
-                  className="flex-shrink-0"
-                  style={{ width: "clamp(130px, 18vw, 180px)" }}
-                >
-                  <MovieCard
-                    item={item.movie}
-                    type="movie"
-                    className="w-full"
-                    onUnlock={(m) => setUnlockTarget(m as Movie)}
-                  />
-                  <p className="mt-1 truncate px-0.5 text-[11px] text-muted-foreground">
-                    <span className="font-semibold text-emerald-400">
-                      {item.similarityScore}%
-                    </span>
-                    {item.matchedReasons[0]
-                      ? ` · ${item.matchedReasons[0]}`
-                      : ""}
-                  </p>
-                </div>
-              ))}
-            </HorizontalScroll>
-          </section>
+        {loadingSimilar ? (
+          <div className="mt-4">
+            <HorizontalRowSkeleton titleWidth="w-40" count={6} />
+          </div>
+        ) : (
+          similar.length > 0 && (
+            <section className="mt-12">
+              <HorizontalScroll
+                title="Similar Movies"
+                subtitle="Ranked by content similarity (genres, director, cast & storyline)"
+              >
+                {similar.map((item) => (
+                  <div
+                    key={item.movie.id}
+                    className="flex-shrink-0"
+                    style={{ width: "clamp(130px, 18vw, 180px)" }}
+                  >
+                    <MovieCard
+                      item={item.movie}
+                      type="movie"
+                      className="w-full"
+                      onUnlock={(m) => setUnlockTarget(m as Movie)}
+                    />
+                    <p className="mt-1 truncate px-0.5 text-[11px] text-muted-foreground">
+                      <span className="font-semibold text-emerald-400">
+                        {item.similarityScore}%
+                      </span>
+                      {item.matchedReasons[0]
+                        ? ` · ${item.matchedReasons[0]}`
+                        : ""}
+                    </p>
+                  </div>
+                ))}
+              </HorizontalScroll>
+            </section>
+          )
         )}
       </div>
 

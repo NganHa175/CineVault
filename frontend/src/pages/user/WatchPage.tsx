@@ -39,6 +39,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
+import { WatchPageSkeleton } from "@/components/ui/Skeleton";
 import UnlockModal from "@/features/movies/UnlockModal";
 import { useAuth } from "@/hooks/useAuth";
 import { formatVND } from "@/lib/format";
@@ -103,6 +104,7 @@ const STALL_RECOVERY_TIMEOUT_MS = 15_000;
 const RECOVERY_RESET_AFTER_MS = 30_000;
 const MEDIA_TOKEN_REFRESH_MARGIN_MS = 60_000;
 const WATCH_DETAIL_STALE_MS = 5 * 60_000;
+const CONTROLS_HIDE_DELAY_MS = 2_500;
 
 interface WatchLocationState {
   autoStart?: boolean;
@@ -125,13 +127,37 @@ function resolveResumePoint(savedSeconds: number, durationSeconds: number) {
   return Math.floor(savedSeconds);
 }
 
-/** Read the `exp` claim of the signed `?token=` stream JWT (no verification, client hint only). */
+/**
+ * Read the expiry timestamp of either:
+ * - A signed `?token=` stream JWT (`exp` claim), OR
+ * - An S3 SigV4 Pre-signed URL (`X-Amz-Date` + `X-Amz-Expires`).
+ */
 function getMediaTokenExpiryMs(url?: string): number | null {
   if (!url) return null;
   try {
-    const token = new URL(url, window.location.origin).searchParams.get(
-      "token",
-    );
+    const parsedUrl = new URL(url, window.location.origin);
+
+    // 1) S3 SigV4 Pre-signed URL (direct Object Storage / CDN streaming)
+    const amzDate = parsedUrl.searchParams.get("X-Amz-Date");
+    const amzExpires = parsedUrl.searchParams.get("X-Amz-Expires");
+    if (amzDate && amzExpires) {
+      const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(amzDate);
+      const ttlSec = Number(amzExpires);
+      if (m && Number.isFinite(ttlSec) && ttlSec > 0) {
+        const signedAtMs = Date.UTC(
+          Number(m[1]),
+          Number(m[2]) - 1,
+          Number(m[3]),
+          Number(m[4]),
+          Number(m[5]),
+          Number(m[6]),
+        );
+        return signedAtMs + ttlSec * 1000;
+      }
+    }
+
+    // 2) Signed proxy stream JWT (?token=...)
+    const token = parsedUrl.searchParams.get("token");
     const payloadPart = token?.split(".")[1];
     if (!payloadPart) return null;
     const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
@@ -238,11 +264,14 @@ function WatchPageContent({
   const resolvedPosterImage = resolveMediaUrl(content.image) ?? content.image;
   const hasAppliedInitialProgressRef = useRef(false);
   const access = getAccess(content.item.id);
-  const watchable = canWatch({
-    accessMode: content.accessMode,
-    publicationStatus: content.item.publicationStatus,
-    contentId: content.item.id,
-  });
+  const watchable =
+    isAuthenticated &&
+    canWatch({
+      accessMode: content.accessMode,
+      publicationStatus: content.item.publicationStatus,
+      contentId: content.item.id,
+    });
+  const requiresSignIn = !isAuthenticated;
   const hasRealVideo = Boolean(watchable && resolvedVideoUrl);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -262,6 +291,9 @@ function WatchPageContent({
   const [activeMenu, setActiveMenu] = useState<"subtitles" | "settings" | null>(
     null,
   );
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const hideControlsTimerRef = useRef<number | null>(null);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const progressRef = useRef(progress);
   const lastSavedRef = useRef<number>(0);
@@ -751,15 +783,53 @@ function WatchPageContent({
     setUnlockOpen(true);
   }
 
+  const clearHideControlsTimer = useCallback(() => {
+    if (hideControlsTimerRef.current !== null) {
+      window.clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    }
+  }, []);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    clearHideControlsTimer();
+    if (hasRealVideo && isPlaying && !activeMenu && !videoError) {
+      hideControlsTimerRef.current = window.setTimeout(() => {
+        hideControlsTimerRef.current = null;
+        if (!isScrubbingRef.current) {
+          setControlsVisible(false);
+        }
+      }, CONTROLS_HIDE_DELAY_MS);
+    }
+  }, [activeMenu, clearHideControlsTimer, hasRealVideo, isPlaying, videoError]);
+
+  // Auto-hide controls after inactivity once playback starts (or after closing a menu)
+  useEffect(() => {
+    clearHideControlsTimer();
+    if (!hasRealVideo || !isPlaying || activeMenu || videoError) return;
+    hideControlsTimerRef.current = window.setTimeout(() => {
+      hideControlsTimerRef.current = null;
+      if (!isScrubbingRef.current) {
+        setControlsVisible(false);
+      }
+    }, CONTROLS_HIDE_DELAY_MS);
+    return clearHideControlsTimer;
+  }, [activeMenu, clearHideControlsTimer, hasRealVideo, isPlaying, videoError]);
+
   const activeEpisode =
     content.contentType === "EPISODE" ? (content.item as Episode) : undefined;
   const activeSubtitleLabel =
     SUBTITLE_OPTIONS.find((option) => option.value === subtitle)?.label ??
     "Off";
-  const controlsFadeClass =
-    hasRealVideo && isPlaying && !activeMenu
-      ? "opacity-0 group-hover/player:opacity-100"
-      : "opacity-100";
+  const shouldShowControls =
+    !hasRealVideo ||
+    !isPlaying ||
+    Boolean(activeMenu) ||
+    Boolean(videoError) ||
+    controlsVisible;
+  const controlsFadeClass = shouldShowControls
+    ? "opacity-100"
+    : "pointer-events-none opacity-0";
 
   return (
     <>
@@ -769,10 +839,16 @@ function WatchPageContent({
             <button
               type="button"
               onClick={() => navigate(content.backHref)}
-              className="inline-flex items-center gap-2 rounded-full px-3 py-2 text-sm font-medium text-white/60 transition-colors hover:bg-white/5 hover:text-white"
+              className="inline-flex min-w-0 items-center gap-2 rounded-full px-3 py-2 text-sm font-medium text-white/60 transition-colors hover:bg-white/5 hover:text-white"
             >
-              <ArrowLeft className="h-4 w-4" />
-              Back to details
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span className="truncate">
+                View{" "}
+                <span className="font-semibold text-primary">
+                  {content.series?.title ?? content.title}
+                </span>
+                &apos; details
+              </span>
             </button>
 
             {content.nextEpisode && (
@@ -793,14 +869,47 @@ function WatchPageContent({
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div
               ref={playerRef}
+              onMouseMove={(event) => {
+                const prev = lastPointerPosRef.current;
+                if (
+                  prev &&
+                  Math.abs(event.clientX - prev.x) < 2 &&
+                  Math.abs(event.clientY - prev.y) < 2
+                ) {
+                  return;
+                }
+                lastPointerPosRef.current = {
+                  x: event.clientX,
+                  y: event.clientY,
+                };
+                revealControls();
+              }}
+              onMouseLeave={() => {
+                lastPointerPosRef.current = null;
+                if (
+                  hasRealVideo &&
+                  isPlaying &&
+                  !activeMenu &&
+                  !isScrubbingRef.current
+                ) {
+                  clearHideControlsTimer();
+                  setControlsVisible(false);
+                }
+              }}
+              onTouchStart={() => revealControls()}
               onClick={() => {
+                revealControls();
                 if (activeMenu) {
                   setActiveMenu(null);
                 } else if (hasRealVideo) {
                   togglePlay();
                 }
               }}
-              className="group/player relative aspect-video overflow-hidden rounded-2xl border border-white/10 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.45)]"
+              className={`group/player relative aspect-video overflow-hidden rounded-2xl border border-white/10 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.45)] ${
+                watchable && hasRealVideo && isPlaying && !shouldShowControls
+                  ? "cursor-none"
+                  : ""
+              }`}
             >
               {hasRealVideo ? (
                 <video
@@ -1061,7 +1170,9 @@ function WatchPageContent({
                         }}
                         className={`absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white shadow-2xl backdrop-blur-md transition-all hover:scale-105 hover:bg-primary ${
                           isPlaying
-                            ? "h-14 w-14 opacity-0 group-hover/player:opacity-100"
+                            ? shouldShowControls
+                              ? "h-14 w-14 opacity-100"
+                              : "pointer-events-none h-14 w-14 opacity-0"
                             : "h-16 w-16 opacity-100 md:h-20 md:w-20"
                         }`}
                       >
@@ -1089,6 +1200,7 @@ function WatchPageContent({
                   <div
                     className={`absolute inset-x-0 bottom-0 p-3 transition-opacity duration-300 md:p-5 ${controlsFadeClass}`}
                     onClick={(event) => event.stopPropagation()}
+                    onPointerUp={() => revealControls()}
                   >
                     <div className="mb-2 flex items-center gap-3">
                       <span className="hidden min-w-10 text-xs tabular-nums text-white/70 sm:block">
@@ -1299,6 +1411,50 @@ function WatchPageContent({
                     </div>
                   </div>
                 </>
+              ) : requiresSignIn ? (
+                <div className="absolute inset-0 flex items-center justify-center p-6">
+                  <div className="max-w-md text-center">
+                    <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full border border-white/15 bg-black/40 backdrop-blur-md">
+                      <Play className="ml-0.5 h-7 w-7 text-primary" />
+                    </div>
+                    <p className="mb-2 text-xs font-bold uppercase tracking-[0.18em] text-primary">
+                      {content.accessMode === "FREE"
+                        ? "Free to watch · Account required"
+                        : "Members only"}
+                    </p>
+                    <h1 className="mb-2 text-2xl font-bold md:text-3xl">
+                      {content.title}
+                    </h1>
+                    <p className="mx-auto mb-6 max-w-sm text-sm leading-relaxed text-white/65">
+                      {content.accessMode === "FREE"
+                        ? "Sign in or create a free CineVault account to watch this title and save your watch progress."
+                        : `Sign in to unlock this title for ${formatVND(content.resolvedPrice)} or watch with Premium.`}
+                    </p>
+                    <div className="flex flex-col justify-center gap-3 sm:flex-row">
+                      <Button
+                        onClick={() =>
+                          navigate("/login", {
+                            state: { from: location.pathname },
+                          })
+                        }
+                        size="lg"
+                      >
+                        Sign In to Watch
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          navigate("/register", {
+                            state: { from: location.pathname },
+                          })
+                        }
+                        variant="secondary"
+                        size="lg"
+                      >
+                        Create Free Account
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               ) : (
                 <div className="absolute inset-0 flex items-center justify-center p-6">
                   <div className="max-w-md text-center">
@@ -1730,11 +1886,7 @@ export default function WatchPage() {
   }, [episodeId, episodeQuery.data, movieId, movieQuery.data]);
 
   if (isLoading) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center text-sm text-muted-foreground">
-        Loading player...
-      </div>
-    );
+    return <WatchPageSkeleton />;
   }
 
   if (!content || content.item.publicationStatus !== "PUBLISHED") {

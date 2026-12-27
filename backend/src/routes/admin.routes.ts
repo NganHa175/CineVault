@@ -4,6 +4,8 @@ import { requireAuth } from "../middlewares/auth";
 import { requireAdmin } from "../middlewares/requireAdmin";
 import {
   uploadEpisodeMedia,
+  uploadEpisodeThumbnail,
+  uploadMovieArtwork,
   uploadMovieMedia,
   uploadSeriesMedia,
   uploadSingleVideo,
@@ -32,8 +34,9 @@ router.delete("/uploads/:uploadId", AdminController.cancelChunkUpload);
 router.post("/movies", AdminController.createMovie);
 router.post("/movies/upload", uploadMovieMedia, AdminController.uploadMovie);
 router.post("/movies/predict", AdminController.predictMovie);
+router.get("/imdb/lookup", AdminController.lookupImdb);
 router.post("/movies/:id/video", uploadSingleVideo, AdminController.uploadMovieVideo);
-router.patch("/movies/:id", AdminController.updateMovie);
+router.patch("/movies/:id", uploadMovieArtwork, AdminController.updateMovie);
 router.post("/series/upload", uploadSeriesMedia, AdminController.uploadSeries);
 router.post("/series/:seriesId/seasons", AdminController.createSeason);
 router.patch("/series/:id", AdminController.updateSeries);
@@ -43,7 +46,11 @@ router.post(
   AdminController.uploadEpisode,
 );
 router.patch("/seasons/:id", AdminController.updateSeason);
-router.patch("/episodes/:id", AdminController.updateEpisode);
+router.patch(
+  "/episodes/:id",
+  uploadEpisodeThumbnail,
+  AdminController.updateEpisode,
+);
 
 router.get("/pricing", AdminController.getPricing);
 router.post("/pricing/presets", AdminController.createPreset);

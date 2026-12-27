@@ -11,6 +11,7 @@ import {
   LineChart,
   Line,
 } from "recharts";
+import { AdminDashboardSkeleton } from "@/components/ui/Skeleton";
 import { getAdminDashboard } from "@/services/adminService";
 
 function StatCard({
@@ -53,11 +54,7 @@ export default function AdminDashboardPage() {
   });
 
   if (isLoading || !data) {
-    return (
-      <div className="py-16 text-center text-sm text-muted-foreground">
-        Loading dashboard metrics...
-      </div>
-    );
+    return <AdminDashboardSkeleton />;
   }
 
   const premPct =
@@ -99,8 +96,13 @@ export default function AdminDashboardPage() {
         />
         <StatCard
           icon={TrendingUp}
-          label="Wallet Top-Ups"
+          label="Total Revenue"
           value={`${(data.totalRevenue / 1000).toFixed(0)}K VND`}
+          sub={
+            data.totalTopUps !== undefined
+              ? `Unlocks & Premium · Top-ups: ${(data.totalTopUps / 1000).toFixed(0)}K`
+              : "Unlocks & Premium"
+          }
           color="emerald"
         />
       </div>
@@ -109,7 +111,7 @@ export default function AdminDashboardPage() {
         {/* Revenue chart */}
         <div className="p-6 rounded-2xl border border-border bg-card">
           <h2 className="text-base font-bold text-foreground mb-4">
-            Top-Up Volume (VND)
+            Monthly Revenue (VND)
           </h2>
           <ResponsiveContainer width="100%" height={200}>
             <LineChart data={data.revenueData}>
@@ -128,7 +130,7 @@ export default function AdminDashboardPage() {
               <Tooltip
                 formatter={(v) => [
                   `${Number(v).toLocaleString("vi-VN")} VND`,
-                  "Volume",
+                  "Revenue",
                 ]}
                 contentStyle={{
                   background: "var(--card)",

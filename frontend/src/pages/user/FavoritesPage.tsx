@@ -3,7 +3,12 @@ import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
-import { EmptyState } from "@/components/ui/Skeleton";
+import {
+  EmptyState,
+  MovieGridSkeleton,
+  SkeletonImage,
+} from "@/components/ui/Skeleton";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
 import { getErrorMessage } from "@/services/apiClient";
 import { getFavorites, removeFavoriteApi } from "@/services/collectionService";
 
@@ -45,9 +50,10 @@ export default function FavoritesPage() {
       </h1>
 
       {isLoading ? (
-        <div className="py-16 text-center text-sm text-muted-foreground">
-          Loading favorites...
-        </div>
+        <MovieGridSkeleton
+          count={6}
+          columnsClass="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6"
+        />
       ) : favorites.length === 0 ? (
         <EmptyState
           icon={Heart}
@@ -71,10 +77,11 @@ export default function FavoritesPage() {
                 <Link to={href}>
                   <div className="relative aspect-[2/3] rounded-xl overflow-hidden border border-border">
                     {fav.posterUrl ? (
-                      <img
-                        src={fav.posterUrl}
+                      <SkeletonImage
+                        src={resolveMediaUrl(fav.posterUrl) ?? fav.posterUrl}
                         alt={fav.title}
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                        wrapperClassName="w-full h-full"
+                        imgClassName="transition-transform duration-500 group-hover:scale-110"
                       />
                     ) : (
                       <div className="w-full h-full bg-muted flex items-center justify-center">

@@ -338,8 +338,12 @@ model WalletTransaction {
   contentTitle   String? // snapshot tên, vẫn đọc được khi nội dung bị ẩn
   durationHours  Int?
 
-  reason  String? // dùng cho ADMIN_ADJUSTMENT
+  reason  String? // dùng cho ADMIN_ADJUSTMENT hoặc ghi chú cổng thanh toán
   adminId String? // admin thực hiện điều chỉnh
+
+  paymentProvider String? // ví dụ: "ZALOPAY", "SIMULATED"
+  externalOrderId String? @unique // mã đơn phía cổng thanh toán (app_trans_id)
+  gatewayTransId  String? // mã giao dịch trả về từ cổng thanh toán (zp_trans_id)
 
   createdAt DateTime @default(now())
 

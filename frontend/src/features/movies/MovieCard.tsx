@@ -2,6 +2,7 @@ import { Lock, Star, Play, Clock } from "lucide-react";
 import { clsx } from "clsx";
 import { Link } from "react-router";
 import { useAuth } from "@/hooks/useAuth";
+import { SkeletonImage } from "@/components/ui/Skeleton";
 import { resolveMediaUrl } from "@/lib/mediaUrl";
 import type { Movie, Series } from "@/types";
 
@@ -38,10 +39,11 @@ export default function MovieCard({ item, type, onUnlock, showProgress, progress
     <div className={clsx("group relative flex-shrink-0 cursor-pointer", className)} style={{ width: "clamp(130px, 18vw, 180px)" }}>
       <Link to={href} className="block">
         <div className="relative aspect-[2/3] rounded-xl overflow-hidden border border-border">
-          <img
+          <SkeletonImage
             src={resolveMediaUrl(item.posterUrl) ?? item.posterUrl}
             alt={item.title}
-            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+            wrapperClassName="w-full h-full"
+            imgClassName="transition-transform duration-500 group-hover:scale-110"
           />
           {/* dark overlay on hover */}
           <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-all duration-300" />

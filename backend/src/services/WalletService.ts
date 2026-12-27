@@ -1,6 +1,7 @@
 // WalletService — ví VND: số dư, lịch sử giao dịch, nạp tiền
 // Nguyên tắc: chỉ THÊM bản ghi giao dịch, không sửa/xóa (append-only)
 import type { WalletTransaction } from "@prisma/client";
+import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { notFound } from "../utils/httpError";
 import { lockUserWallet } from "../utils/walletLock";
@@ -18,6 +19,9 @@ export interface WalletTxDTO {
   relatedContentTitle?: string | undefined;
   purchasedDurationHours?: number | undefined;
   reason?: string | undefined;
+  paymentProvider?: string | undefined;
+  externalOrderId?: string | undefined;
+  gatewayTransId?: string | undefined;
   createdAt: string;
 }
 
@@ -40,6 +44,9 @@ export function mapTxDTO(t: WalletTransaction): WalletTxDTO {
     relatedContentTitle: t.contentTitle ?? undefined,
     purchasedDurationHours: t.durationHours ?? undefined,
     reason: t.reason ?? undefined,
+    paymentProvider: t.paymentProvider ?? undefined,
+    externalOrderId: t.externalOrderId ?? undefined,
+    gatewayTransId: t.gatewayTransId ?? undefined,
     createdAt: t.createdAt.toISOString(),
   };
 }
@@ -62,6 +69,7 @@ export const WalletService = {
     return {
       balance: user.walletBalance,
       recentTransactions: recent.map(mapTxDTO),
+      demoTopUpEnabled: env.ALLOW_DEMO_TOPUP,
     };
   },
 
@@ -125,6 +133,7 @@ export const WalletService = {
           amount,
           balanceBefore,
           balanceAfter,
+          paymentProvider: "SIMULATED",
         },
       });
 

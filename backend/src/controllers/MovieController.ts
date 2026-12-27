@@ -27,6 +27,22 @@ export const MovieController = {
     res.json(result);
   },
 
+  // GET /api/movies/leaderboard?period=day|week|month|year|all&limit=20
+  async leaderboard(req: Request, res: Response) {
+    const rawPeriod = req.query.period?.toString().toLowerCase();
+    const period =
+      rawPeriod === "day" ||
+      rawPeriod === "week" ||
+      rawPeriod === "month" ||
+      rawPeriod === "year" ||
+      rawPeriod === "all"
+        ? rawPeriod
+        : "week";
+    const limit = parsePositiveInt(req.query.limit) ?? 20;
+    const result = await MovieService.leaderboard(period, limit);
+    res.json(result);
+  },
+
   // GET /api/movies/recommendations
   async recommendations(req: Request, res: Response) {
     const limit = parsePositiveInt(req.query.limit) ?? 10;
@@ -58,6 +74,7 @@ export const MovieController = {
     const result = await MovieService.detail(
       req.params.id as string,
       req.user,
+      req.hostname,
     );
     res.json(result);
   },

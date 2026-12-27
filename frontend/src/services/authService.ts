@@ -55,3 +55,35 @@ export async function updateProfileApi(input: {
   );
   return data.user;
 }
+
+export async function changePasswordApi(input: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ message: string }> {
+  const { data } = await apiClient.post<{ message: string }>(
+    "/auth/change-password",
+    input,
+  );
+  return data;
+}
+
+export async function forgotPasswordApi(
+  email: string,
+): Promise<{ message: string; devResetToken?: string }> {
+  const { data } = await apiClient.post<{
+    message: string;
+    devResetToken?: string;
+  }>("/auth/forgot-password", { email });
+  return data;
+}
+
+export async function resetPasswordApi(input: {
+  token: string;
+  newPassword: string;
+}): Promise<{ message: string }> {
+  const { data } = await apiClient.post<{ message: string }>(
+    "/auth/reset-password",
+    input,
+  );
+  return data;
+}

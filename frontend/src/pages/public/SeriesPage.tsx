@@ -3,6 +3,12 @@ import { Search, SlidersHorizontal, X, Star, Lock } from "lucide-react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/useAuth";
+import {
+  MovieGridSkeleton,
+  Skeleton,
+  SkeletonImage,
+} from "@/components/ui/Skeleton";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
 import { getPublishedSeries } from "@/services/movieService";
 
 const SORT_OPTIONS = [
@@ -66,7 +72,11 @@ export default function SeriesPage() {
             TV Series
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
-            {isLoading ? "Loading series..." : `${filtered.length} series found`}
+            {isLoading ? (
+              <Skeleton className="h-4 w-28 inline-block align-middle rounded-md" />
+            ) : (
+              `${filtered.length} series found`
+            )}
           </p>
         </div>
         <button
@@ -127,20 +137,24 @@ export default function SeriesPage() {
                 Genre
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {allGenres.map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setGenre(genre === g ? "" : g)}
-                    className={`px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
-                      genre === g
-                        ? "bg-primary text-white"
-                        : "bg-muted text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {g}
-                  </button>
-                ))}
+                {isLoading
+                  ? Array.from({ length: 8 }).map((_, i) => (
+                      <Skeleton key={i} className="h-6 w-14 rounded-lg" />
+                    ))
+                  : allGenres.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setGenre(genre === g ? "" : g)}
+                        className={`px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
+                          genre === g
+                            ? "bg-primary text-white"
+                            : "bg-muted text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    ))}
               </div>
             </div>
             <div>
@@ -193,9 +207,7 @@ export default function SeriesPage() {
 
         <div className="flex-1 min-w-0">
           {isLoading ? (
-            <div className="py-20 text-center text-sm text-muted-foreground">
-              Loading series...
-            </div>
+            <MovieGridSkeleton count={10} />
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center py-20 text-center gap-4">
               <Search className="w-12 h-12 text-muted-foreground" />
@@ -219,10 +231,11 @@ export default function SeriesPage() {
                       className="group relative"
                     >
                       <div className="relative aspect-[2/3] rounded-xl overflow-hidden border border-border">
-                        <img
-                          src={s.posterUrl}
+                        <SkeletonImage
+                          src={resolveMediaUrl(s.posterUrl) ?? s.posterUrl}
                           alt={s.title}
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                          wrapperClassName="w-full h-full"
+                          imgClassName="transition-transform duration-500 group-hover:scale-110"
                         />
                         <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-all duration-300" />
                         {isLocked && (

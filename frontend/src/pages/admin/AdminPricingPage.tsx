@@ -3,6 +3,7 @@ import { Plus, Edit, Trash2, AlertTriangle, Check } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal, ConfirmDialog } from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
+import { AdminPricingSkeleton } from "@/components/ui/Skeleton";
 import type { PricePreset } from "@/types";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/services/apiClient";
@@ -113,9 +114,7 @@ export default function AdminPricingPage() {
       )}
 
       {isLoading ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">
-          Loading pricing settings...
-        </div>
+        <AdminPricingSkeleton />
       ) : (
         <div className="grid sm:grid-cols-2 gap-4 mb-8">
           {presets.map((preset) => (

@@ -1,4 +1,5 @@
 import { Navigate, Outlet, useLocation } from "react-router";
+import { AuthPageSkeleton } from "@/components/ui/Skeleton";
 import { useAuth } from "@/hooks/useAuth";
 
 export function RequireAuth() {
@@ -6,11 +7,7 @@ export function RequireAuth() {
   const location = useLocation();
 
   if (isLoading) {
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-      </div>
-    );
+    return <AuthPageSkeleton />;
   }
 
   if (!isAuthenticated) {

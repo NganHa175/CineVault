@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Search, Lock, Unlock, Crown, ChevronRight } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
+import { Skeleton, TableRowsSkeleton } from "@/components/ui/Skeleton";
 import { useAuth } from "@/hooks/useAuth";
 import type { User } from "@/types";
 import { toast } from "sonner";
@@ -105,7 +106,11 @@ export default function AdminUsersPage() {
           <option value="NONE">No Premium</option>
         </select>
         <span className="ml-auto text-sm text-muted-foreground self-center">
-          {isLoading ? "Loading..." : `${filtered.length} users`}
+          {isLoading ? (
+            <Skeleton className="h-4 w-16 inline-block align-middle rounded-md" />
+          ) : (
+            `${filtered.length} users`
+          )}
         </span>
       </div>
 
@@ -133,7 +138,10 @@ export default function AdminUsersPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((u) => (
+              {isLoading ? (
+                <TableRowsSkeleton rows={6} columns={7} />
+              ) : (
+                filtered.map((u) => (
                 <tr
                   key={u.id}
                   className="border-b border-border/50 hover:bg-muted/20"
@@ -218,7 +226,8 @@ export default function AdminUsersPage() {
                     </div>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

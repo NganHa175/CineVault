@@ -3,6 +3,7 @@ import { Search, ChevronRight, AlertTriangle } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
+import { Skeleton, TableRowsSkeleton } from "@/components/ui/Skeleton";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/services/apiClient";
 import {
@@ -144,7 +145,11 @@ export default function AdminTransactionsPage() {
           <option value="PENDING">Pending</option>
         </select>
         <span className="ml-auto text-sm text-muted-foreground self-center">
-          {isLoading ? "Loading..." : `${filtered.length} transactions`}
+          {isLoading ? (
+            <Skeleton className="h-4 w-24 inline-block align-middle rounded-md" />
+          ) : (
+            `${filtered.length} transactions`
+          )}
         </span>
       </div>
 
@@ -173,7 +178,10 @@ export default function AdminTransactionsPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((tx) => (
+              {isLoading ? (
+                <TableRowsSkeleton rows={6} columns={8} />
+              ) : (
+                filtered.map((tx) => (
                 <tr
                   key={tx.id}
                   className="border-b border-border/50 hover:bg-muted/20"
@@ -224,7 +232,8 @@ export default function AdminTransactionsPage() {
                     </button>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

@@ -156,7 +156,10 @@ export interface WalletTransaction {
   relatedContentType?: "MOVIE" | "EPISODE";
   relatedContentTitle?: string;
   purchasedDurationHours?: number;
-  reason?: string; // for ADMIN_ADJUSTMENT
+  reason?: string; // for ADMIN_ADJUSTMENT or payment note
+  paymentProvider?: string;
+  externalOrderId?: string;
+  gatewayTransId?: string;
   createdAt: string;
 }
 

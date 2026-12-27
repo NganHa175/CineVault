@@ -78,6 +78,11 @@ export const uploadMovieMedia = uploader.fields([
   { name: "backdrop", maxCount: 1 },
 ]);
 
+export const uploadMovieArtwork = uploader.fields([
+  { name: "poster", maxCount: 1 },
+  { name: "backdrop", maxCount: 1 },
+]);
+
 export const uploadSeriesMedia = uploader.fields([
   { name: "poster", maxCount: 1 },
   { name: "backdrop", maxCount: 1 },
@@ -87,5 +92,7 @@ export const uploadEpisodeMedia = uploader.fields([
   { name: "video", maxCount: 1 },
   { name: "thumbnail", maxCount: 1 },
 ]);
+
+export const uploadEpisodeThumbnail = uploader.single("thumbnail");
 
 export const uploadSingleVideo = uploader.single("video");

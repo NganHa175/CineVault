@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Crown, Check, Clock, AlertTriangle, Wallet } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Button from "@/components/ui/Button";
@@ -20,6 +20,7 @@ export default function SubscriptionPage() {
   const queryClient = useQueryClient();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const submittingRef = useRef(false);
   const navigate = useNavigate();
 
   const { data: plans = [] } = useQuery({
@@ -42,10 +43,12 @@ export default function SubscriptionPage() {
   }
 
   async function confirmSubscribe() {
+    if (submittingRef.current) return;
     if (!primaryPlan) {
       toast.error("No active Premium plan is currently available");
       return;
     }
+    submittingRef.current = true;
     setProcessing(true);
     try {
       await subscribePremiumApi(primaryPlan.id);
@@ -60,6 +63,7 @@ export default function SubscriptionPage() {
     } catch (err) {
       toast.error(getErrorMessage(err, "Subscription failed"));
     } finally {
+      submittingRef.current = false;
       setProcessing(false);
     }
   }

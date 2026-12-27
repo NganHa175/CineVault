@@ -14,6 +14,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
+import { DetailPageSkeleton, SkeletonImage } from "@/components/ui/Skeleton";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
 import TrailerModal from "@/features/movies/TrailerModal";
 import UnlockModal from "@/features/movies/UnlockModal";
 import { useAuth } from "@/hooks/useAuth";
@@ -59,11 +61,7 @@ export default function SeriesDetailPage() {
   });
 
   if (isLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-24 text-center text-sm text-muted-foreground">
-        Loading series details...
-      </div>
-    );
+    return <DetailPageSkeleton withEpisodes />;
   }
 
   if (!series) {
@@ -111,10 +109,14 @@ export default function SeriesDetailPage() {
     <>
       {/* Backdrop */}
       <div className="relative w-full" style={{ maxHeight: "480px" }}>
-        <img
-          src={series.backdropUrl ?? series.posterUrl}
+        <SkeletonImage
+          src={
+            resolveMediaUrl(series.backdropUrl ?? series.posterUrl) ??
+            (series.backdropUrl ?? series.posterUrl)
+          }
           alt=""
-          className="w-full h-[480px] object-cover"
+          loading="eager"
+          wrapperClassName="w-full h-[480px]"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-background via-background/60 to-transparent" />
         <div className="absolute inset-0 bg-gradient-to-r from-background/80 to-transparent" />
@@ -123,10 +125,11 @@ export default function SeriesDetailPage() {
       <div className="max-w-7xl mx-auto px-4 md:px-8 -mt-8 pb-16 relative z-10">
         <div className="flex flex-col md:flex-row gap-8 mb-12">
           <div className="flex-shrink-0 w-40 md:w-52 rounded-2xl overflow-hidden border border-border shadow-2xl">
-            <img
-              src={series.posterUrl}
+            <SkeletonImage
+              src={resolveMediaUrl(series.posterUrl) ?? series.posterUrl}
               alt={series.title}
-              className="w-full aspect-[2/3] object-cover"
+              loading="eager"
+              wrapperClassName="w-full aspect-[2/3]"
             />
           </div>
           <div className="flex-1">
@@ -227,10 +230,10 @@ export default function SeriesDetailPage() {
                 >
                   {ep.thumbnailUrl && (
                     <div className="flex-shrink-0 relative w-32 aspect-video rounded-xl overflow-hidden">
-                      <img
-                        src={ep.thumbnailUrl}
+                      <SkeletonImage
+                        src={resolveMediaUrl(ep.thumbnailUrl) ?? ep.thumbnailUrl}
                         alt=""
-                        className="w-full h-full object-cover"
+                        wrapperClassName="w-full h-full"
                       />
                       {isLocked && (
                         <div className="absolute inset-0 bg-black/40 flex items-center justify-center">

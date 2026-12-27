@@ -30,6 +30,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import AdminSeriesEpisodeUploadTab from "@/features/admin/AdminSeriesEpisodeUploadTab";
+import ImdbLookupBox from "@/features/admin/ImdbLookupBox";
 import {
   buildFileFingerprint,
   cancelChunkUploadSession,
@@ -228,6 +229,7 @@ interface SavedUploadDraft {
     runtimeMinutes: string;
     director: string;
     cast: string;
+    voteAverage?: string;
     trailerUrl: string;
     accessMode: AccessMode;
     priceSource: PriceSource;
@@ -327,6 +329,7 @@ export default function AdminMovieUploadPage() {
         runtimeMinutes: "",
         director: "",
         cast: "",
+        voteAverage: "",
         trailerUrl: "",
         accessMode: "FREE" as AccessMode,
         priceSource: "PRESET_1" as PriceSource,
@@ -536,6 +539,9 @@ export default function AdminMovieUploadPage() {
       }
       if (form.cast.trim()) {
         formData.append("cast", form.cast.trim());
+      }
+      if (form.voteAverage && form.voteAverage.trim() !== "") {
+        formData.append("voteAverage", String(Number(form.voteAverage)));
       }
       formData.append("accessMode", form.accessMode);
       formData.append("priceSource", form.priceSource);
@@ -837,6 +843,64 @@ export default function AdminMovieUploadPage() {
               </div>
             </div>
 
+            <div className="mb-5">
+              <ImdbLookupBox
+                title={form.title}
+                releaseYear={form.releaseYear}
+                type="movie"
+                disabled={isUploading}
+                onRatingFetched={(imdb) => {
+                  setForm((current) => ({
+                    ...current,
+                    voteAverage:
+                      imdb.imdbRating !== undefined
+                        ? String(imdb.imdbRating)
+                        : current.voteAverage,
+                    overview: current.overview.trim()
+                      ? current.overview
+                      : (imdb.overview ?? ""),
+                    director: current.director.trim()
+                      ? current.director
+                      : (imdb.director ?? ""),
+                    cast: current.cast.trim()
+                      ? current.cast
+                      : (imdb.cast ?? ""),
+                    runtimeMinutes: current.runtimeMinutes
+                      ? current.runtimeMinutes
+                      : imdb.runtimeMinutes
+                        ? String(imdb.runtimeMinutes)
+                        : "",
+                  }));
+                  if (selectedGenres.length === 0 && imdb.genres.length > 0) {
+                    setSelectedGenres(imdb.genres);
+                  }
+                }}
+                onApplyMetadata={(imdb) => {
+                  setForm((current) => ({
+                    ...current,
+                    title: imdb.title || current.title,
+                    overview: imdb.overview || current.overview,
+                    releaseYear: imdb.releaseYear
+                      ? String(imdb.releaseYear)
+                      : current.releaseYear,
+                    runtimeMinutes: imdb.runtimeMinutes
+                      ? String(imdb.runtimeMinutes)
+                      : current.runtimeMinutes,
+                    director: imdb.director || current.director,
+                    cast: imdb.cast || current.cast,
+                    voteAverage:
+                      imdb.imdbRating !== undefined
+                        ? String(imdb.imdbRating)
+                        : current.voteAverage,
+                  }));
+                  if (imdb.genres.length > 0) {
+                    setSelectedGenres(imdb.genres);
+                  }
+                  toast.success("Applied IMDb metadata to form");
+                }}
+              />
+            </div>
+
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
@@ -959,7 +1023,27 @@ export default function AdminMovieUploadPage() {
                   className={inputClass}
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                  IMDb Rating (0 – 10)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="10"
+                  step="0.1"
+                  value={form.voteAverage ?? ""}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      voteAverage: event.target.value,
+                    }))
+                  }
+                  placeholder="Auto-filled from IMDb or enter 0–10"
+                  className={inputClass}
+                />
+              </div>
+              <div>
                 <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
                   Trailer YouTube URL
                 </label>
@@ -984,7 +1068,8 @@ export default function AdminMovieUploadPage() {
                 <span className="font-normal">· select all that apply</span>
               </label>
               <div className="flex flex-wrap gap-2">
-                {GENRES.map((genre) => {
+                {Array.from(new Set([...GENRES, ...selectedGenres])).map(
+                  (genre) => {
                   const selected = selectedGenres.includes(genre);
                   return (
                     <button

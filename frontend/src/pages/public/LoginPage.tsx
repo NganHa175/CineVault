@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
 import { useAuth } from "@/hooks/useAuth";
 import {
   isGoogleOAuthConfigured,
@@ -20,6 +21,7 @@ import {
   requestGoogleAccessToken,
 } from "@/lib/googleOAuth";
 import { getErrorMessage } from "@/services/apiClient";
+import { forgotPasswordApi, resetPasswordApi } from "@/services/authService";
 
 const DEMO_ACCOUNTS = [
   {
@@ -85,6 +87,12 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [resetStep, setResetStep] = useState<"request" | "confirm">("request");
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [resetNewPassword, setResetNewPassword] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
   const googleConfigured = isGoogleOAuthConfigured();
 
   useEffect(() => {
@@ -139,6 +147,54 @@ export default function LoginPage() {
     setEmail(demoEmail);
     setPassword(demoPassword);
     toast.info(`Filled ${demoEmail} — click Sign In to continue`);
+  }
+
+  async function handleForgotSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!resetEmail.trim()) {
+      toast.error("Please enter your account email");
+      return;
+    }
+    setResetBusy(true);
+    try {
+      const res = await forgotPasswordApi(resetEmail.trim());
+      toast.success(res.message);
+      if (res.devResetToken) {
+        setResetToken(res.devResetToken);
+        toast.info("Dev mode: reset token auto-filled for testing");
+      }
+      setResetStep("confirm");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Could not request password reset"));
+    } finally {
+      setResetBusy(false);
+    }
+  }
+
+  async function handleResetConfirm(e: FormEvent) {
+    e.preventDefault();
+    if (!resetToken.trim() || resetNewPassword.length < 6) {
+      toast.error("Enter a valid reset token and a password of at least 6 characters");
+      return;
+    }
+    setResetBusy(true);
+    try {
+      const res = await resetPasswordApi({
+        token: resetToken.trim(),
+        newPassword: resetNewPassword,
+      });
+      toast.success(res.message);
+      if (resetEmail.trim()) setEmail(resetEmail.trim());
+      setPassword("");
+      setForgotOpen(false);
+      setResetStep("request");
+      setResetToken("");
+      setResetNewPassword("");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Could not reset password"));
+    } finally {
+      setResetBusy(false);
+    }
   }
 
   return (
@@ -200,9 +256,24 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
-              Password
-            </label>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="block text-xs font-semibold text-muted-foreground">
+                Password
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetEmail(email);
+                  setResetStep("request");
+                  setResetToken("");
+                  setResetNewPassword("");
+                  setForgotOpen(true);
+                }}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                Forgot password?
+              </button>
+            </div>
             <div className="relative">
               <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -284,6 +355,90 @@ export default function LoginPage() {
           })}
         </div>
       </div>
+      {/* Forgot / Reset Password modal */}
+      <Modal
+        open={forgotOpen}
+        onClose={() => !resetBusy && setForgotOpen(false)}
+        title={
+          resetStep === "request" ? "Forgot Password" : "Set a New Password"
+        }
+        size="sm"
+      >
+        {resetStep === "request" ? (
+          <form onSubmit={handleForgotSubmit} className="space-y-4">
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Enter the email address associated with your CineVault account to
+              receive a 15-minute single-use password reset token.
+            </p>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                Account Email
+              </label>
+              <input
+                type="email"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                placeholder="you@gmail.com"
+                className="w-full rounded-xl border border-border bg-muted px-3.5 py-2.5 text-sm text-foreground focus:border-primary/60 focus:outline-none"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                fullWidth
+                onClick={() => setForgotOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" fullWidth loading={resetBusy}>
+                Send Reset Token
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleResetConfirm} className="space-y-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                Reset Token
+              </label>
+              <input
+                type="text"
+                value={resetToken}
+                onChange={(e) => setResetToken(e.target.value)}
+                placeholder="Paste your reset token"
+                className="w-full rounded-xl border border-border bg-muted px-3.5 py-2 text-xs font-mono text-foreground focus:border-primary/60 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
+                New Password (min 6 characters)
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={resetNewPassword}
+                onChange={(e) => setResetNewPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-xl border border-border bg-muted px-3.5 py-2.5 text-sm text-foreground focus:border-primary/60 focus:outline-none"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                fullWidth
+                onClick={() => setResetStep("request")}
+              >
+                Back
+              </Button>
+              <Button type="submit" fullWidth loading={resetBusy}>
+                Reset Password
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }

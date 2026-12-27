@@ -7,10 +7,16 @@ import {
   accountLocked,
   badRequest,
   conflict,
+  HttpError,
   notFound,
   unauthorized,
 } from "../utils/httpError";
-import { signAccessToken } from "../utils/jwt";
+import {
+  buildPasswordFingerprint,
+  signAccessToken,
+  signPasswordResetToken,
+  verifyPasswordResetToken,
+} from "../utils/jwt";
 import { normalizeMediaUrl } from "../utils/mediaUrl";
 
 export interface PremiumInfo {
@@ -158,6 +164,61 @@ async function verifyGoogleToken(input: {
   throw badRequest("Missing Google credential or access token");
 }
 
+const MAX_LOGIN_ATTEMPTS = 3;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LOCKOUT_MS = 5 * 60 * 1000;
+
+interface LoginAttemptState {
+  count: number;
+  lastFailedAt: number;
+  lockedUntil: number;
+}
+
+const loginAttempts = new Map<string, LoginAttemptState>();
+
+function assertLoginNotRateLimited(emailKey: string) {
+  const state = loginAttempts.get(emailKey);
+  if (!state) return;
+  const now = Date.now();
+  if (state.lockedUntil > now) {
+    const remainingSec = Math.ceil((state.lockedUntil - now) / 1000);
+    const waitLabel =
+      remainingSec >= 60
+        ? `${Math.ceil(remainingSec / 60)} phút`
+        : `${remainingSec} giây`;
+    throw new HttpError(
+      429,
+      `Bạn đã nhập sai mật khẩu quá ${MAX_LOGIN_ATTEMPTS} lần. Vui lòng thử lại sau ${waitLabel}.`,
+      "TOO_MANY_ATTEMPTS",
+    );
+  }
+  if (now - state.lastFailedAt > LOGIN_WINDOW_MS) {
+    loginAttempts.delete(emailKey);
+  }
+}
+
+function recordFailedLogin(emailKey: string) {
+  const now = Date.now();
+  const prev = loginAttempts.get(emailKey);
+  const count =
+    prev && now - prev.lastFailedAt <= LOGIN_WINDOW_MS ? prev.count + 1 : 1;
+  const lockedUntil =
+    count >= MAX_LOGIN_ATTEMPTS ? now + LOGIN_LOCKOUT_MS : 0;
+  loginAttempts.set(emailKey, { count, lastFailedAt: now, lockedUntil });
+
+  if (lockedUntil > 0) {
+    throw new HttpError(
+      429,
+      `Bạn đã nhập sai mật khẩu quá ${MAX_LOGIN_ATTEMPTS} lần. Tài khoản tạm thời bị khóa đăng nhập trong 5 phút.`,
+      "TOO_MANY_ATTEMPTS",
+    );
+  }
+}
+
+function clearFailedLogins(emailKey: string) {
+  loginAttempts.delete(emailKey);
+}
+
 export const AuthService = {
   async register(input: {
     name: string;
@@ -187,8 +248,14 @@ export const AuthService = {
     email: string;
     password: string;
   }): Promise<{ accessToken: string; user: UserDTO }> {
-    const user = await prisma.user.findUnique({ where: { email: input.email } });
-    if (!user) throw unauthorized("Invalid email or password");
+    const emailKey = input.email.trim().toLowerCase();
+    assertLoginNotRateLimited(emailKey);
+
+    const user = await prisma.user.findUnique({ where: { email: emailKey } });
+    if (!user) {
+      recordFailedLogin(emailKey);
+      throw unauthorized("Invalid email or password");
+    }
 
     if (!user.passwordHash) {
       throw badRequest(
@@ -197,7 +264,12 @@ export const AuthService = {
     }
 
     const ok = await comparePassword(input.password, user.passwordHash);
-    if (!ok) throw unauthorized("Invalid email or password");
+    if (!ok) {
+      recordFailedLogin(emailKey);
+      throw unauthorized("Invalid email or password");
+    }
+
+    clearFailedLogins(emailKey);
 
     if (user.accountStatus === "LOCKED") {
       throw accountLocked();
@@ -217,35 +289,56 @@ export const AuthService = {
   }): Promise<{ accessToken: string; user: UserDTO; isNewUser: boolean }> {
     const profile = await verifyGoogleToken(input);
 
-    let user = await prisma.user.findFirst({
-      where: {
-        OR: [{ googleId: profile.googleId }, { email: profile.email }],
-      },
+    // 1) Look up strictly by verified Google subject ID first
+    let user = await prisma.user.findUnique({
+      where: { googleId: profile.googleId },
     });
 
     let isNewUser = false;
 
     if (!user) {
-      isNewUser = true;
-      user = await prisma.user.create({
-        data: {
-          name: profile.name,
-          email: profile.email,
-          googleId: profile.googleId,
-          avatarUrl: profile.picture ?? null,
-          passwordHash: null,
-        },
+      // 2) Never auto-merge Google OAuth into an unverified email/password account
+      //    (prevents pre-hijacking where an attacker registers victim's email + password first)
+      const existingByEmail = await prisma.user.findUnique({
+        where: { email: profile.email },
       });
+      if (existingByEmail) {
+        if (existingByEmail.passwordHash) {
+          throw conflict(
+            "Email này đã được đăng ký bằng mật khẩu. Vui lòng đăng nhập bằng email và mật khẩu để đảm bảo an toàn tài khoản.",
+          );
+        }
+        if (existingByEmail.accountStatus === "LOCKED") {
+          throw accountLocked();
+        }
+        user = await prisma.user.update({
+          where: { id: existingByEmail.id },
+          data: {
+            googleId: profile.googleId,
+            avatarUrl: existingByEmail.avatarUrl ?? profile.picture ?? null,
+          },
+        });
+      } else {
+        isNewUser = true;
+        user = await prisma.user.create({
+          data: {
+            name: profile.name,
+            email: profile.email,
+            googleId: profile.googleId,
+            avatarUrl: profile.picture ?? null,
+            passwordHash: null,
+          },
+        });
+      }
     } else {
       if (user.accountStatus === "LOCKED") {
         throw accountLocked();
       }
-      if (!user.googleId || (!user.avatarUrl && profile.picture)) {
+      if (!user.avatarUrl && profile.picture) {
         user = await prisma.user.update({
           where: { id: user.id },
           data: {
-            googleId: user.googleId ?? profile.googleId,
-            avatarUrl: user.avatarUrl ?? profile.picture ?? null,
+            avatarUrl: profile.picture,
           },
         });
       }
@@ -289,5 +382,85 @@ export const AuthService = {
 
     const premium = await buildPremiumInfo(updated.id);
     return toUserDTO(updated, premium);
+  },
+
+  async changePassword(
+    userId: string,
+    input: { currentPassword: string; newPassword: string },
+  ): Promise<void> {
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw notFound("User not found");
+    if (user.accountStatus === "LOCKED") {
+      throw accountLocked();
+    }
+    if (!user.passwordHash) {
+      throw badRequest(
+        "This account uses Google Sign-In and does not have a local password.",
+      );
+    }
+
+    const ok = await comparePassword(input.currentPassword, user.passwordHash);
+    if (!ok) {
+      throw unauthorized("Current password is incorrect");
+    }
+    if (input.currentPassword === input.newPassword) {
+      throw badRequest("New password must be different from current password");
+    }
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash: await hashPassword(input.newPassword) },
+    });
+    clearFailedLogins(user.email.trim().toLowerCase());
+  },
+
+  async forgotPassword(email: string): Promise<{
+    message: string;
+    devResetToken?: string | undefined;
+  }> {
+    const emailKey = email.trim().toLowerCase();
+    const genericMessage =
+      "If an eligible account exists for this email, a password reset token has been generated (valid for 15 minutes).";
+
+    const user = await prisma.user.findUnique({ where: { email: emailKey } });
+    if (!user || user.accountStatus === "LOCKED" || !user.passwordHash) {
+      return { message: genericMessage };
+    }
+
+    const resetToken = signPasswordResetToken(user.id, user.passwordHash);
+    return {
+      message: genericMessage,
+      // Exposed only outside production so students/reviewers can test end-to-end without paid SMTP
+      ...(!env.IS_PRODUCTION ? { devResetToken: resetToken } : {}),
+    };
+  },
+
+  async resetPassword(input: {
+    token: string;
+    newPassword: string;
+  }): Promise<void> {
+    const payload = verifyPasswordResetToken(input.token);
+    if (!payload) {
+      throw badRequest("Invalid or expired password reset token");
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+    if (!user || !user.passwordHash) {
+      throw badRequest("Invalid or expired password reset token");
+    }
+    if (user.accountStatus === "LOCKED") {
+      throw accountLocked();
+    }
+
+    // Single-use guarantee: once password changes, fingerprint mismatches immediately
+    if (buildPasswordFingerprint(user.passwordHash) !== payload.fp) {
+      throw badRequest("This reset token has already been used or expired");
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: await hashPassword(input.newPassword) },
+    });
+    clearFailedLogins(user.email.trim().toLowerCase());
   },
 };

@@ -22,6 +22,7 @@ export const SeriesController = {
     const result = await SeriesService.episodeDetail(
       req.params.episodeId as string,
       req.user,
+      req.hostname,
     );
     res.json(result);
   },
@@ -30,6 +31,7 @@ export const SeriesController = {
     const result = await SeriesService.detail(
       req.params.id as string,
       req.user,
+      req.hostname,
     );
     res.json(result);
   },

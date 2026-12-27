@@ -4,6 +4,7 @@ import type { WalletTransaction } from "@/types";
 export interface WalletOverviewResponse {
   balance: number;
   recentTransactions: WalletTransaction[];
+  demoTopUpEnabled?: boolean;
 }
 
 export async function getWalletOverview(): Promise<WalletOverviewResponse> {
@@ -29,5 +30,42 @@ export async function topUpWalletApi(
     balance: number;
     transaction: WalletTransaction;
   }>("/wallet/topup", { amount });
+  return data;
+}
+
+export interface ZaloPayCreateOrderResponse {
+  appTransId: string;
+  orderUrl: string;
+  zpTransToken?: string;
+  qrCode?: string;
+  transaction: WalletTransaction;
+}
+
+export interface ZaloPayQueryStatusResponse {
+  status: "COMPLETED" | "FAILED" | "PENDING";
+  appTransId: string;
+  returnMessage: string;
+  balance: number;
+  transaction: WalletTransaction;
+  newlyCredited?: boolean;
+}
+
+export async function createZaloPayOrderApi(
+  amount: number,
+): Promise<ZaloPayCreateOrderResponse> {
+  const { data } = await apiClient.post<ZaloPayCreateOrderResponse>(
+    "/wallet/zalopay/create",
+    { amount },
+  );
+  return data;
+}
+
+export async function queryZaloPayOrderApi(
+  appTransId: string,
+): Promise<ZaloPayQueryStatusResponse> {
+  const { data } = await apiClient.post<ZaloPayQueryStatusResponse>(
+    "/wallet/zalopay/query",
+    { appTransId },
+  );
   return data;
 }

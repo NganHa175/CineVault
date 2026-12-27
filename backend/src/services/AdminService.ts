@@ -1,14 +1,26 @@
 // AdminService — dashboard metrics, content CRUD, pricing presets, user lock, and wallet adjustments
+import fs from "node:fs";
+import path from "node:path";
 import { prisma } from "../config/prisma";
+import { UPLOADS_ROOT } from "../middlewares/upload";
 import { badRequest, conflict, notFound } from "../utils/httpError";
+import { normalizeMediaUrl } from "../utils/mediaUrl";
 import { lockUserWallet } from "../utils/walletLock";
 import { toUserDTO, type PremiumInfo, type UserDTO } from "./AuthService";
+import { StorageService } from "./StorageService";
 import {
   getPresetSources,
+  invalidateLeaderboardCache,
   mapMovie,
   type MovieDTO,
   type PriceSourceLabel,
 } from "./MovieService";
+import { invalidateRecommendationCache } from "./RecommendationService";
+
+function invalidateCatalogCaches() {
+  invalidateRecommendationCache();
+  invalidateLeaderboardCache();
+}
 import {
   mapEpisode,
   mapSeason,
@@ -35,6 +47,121 @@ function extractYoutubeId(raw?: string | undefined): string | null {
   const embedMatch = /embed\/([A-Za-z0-9_-]{6,})/.exec(trimmed);
   if (embedMatch?.[1]) return embedMatch[1];
   return trimmed;
+}
+
+function extractUploadedObjectKey(url: string | null | undefined): string | null {
+  const normalized = normalizeMediaUrl(url);
+  if (!normalized) return null;
+  const cleanPath = normalized.split("?")[0] ?? normalized;
+  if (
+    !cleanPath.startsWith("/uploads/videos/") &&
+    !cleanPath.startsWith("/uploads/images/")
+  ) {
+    return null;
+  }
+  const key = cleanPath.slice("/uploads/".length);
+  if (!key || key.includes("..") || key.includes("\\")) return null;
+  return key;
+}
+
+async function cleanupOrphanedMedia(urls: Array<string | null | undefined>) {
+  const uniqueKeys = new Set<string>();
+  for (const url of urls) {
+    const key = extractUploadedObjectKey(url);
+    if (key) uniqueKeys.add(key);
+  }
+  if (uniqueKeys.size === 0) return;
+
+  for (const key of uniqueKeys) {
+    const mediaPath = `/uploads/${key}`;
+    const [movieRefs, seriesRefs, episodeRefs] = await Promise.all([
+      prisma.movie.count({
+        where: {
+          OR: [
+            { playbackUrl: mediaPath },
+            { posterUrl: mediaPath },
+            { backdropUrl: mediaPath },
+          ],
+        },
+      }),
+      prisma.series.count({
+        where: {
+          OR: [{ posterUrl: mediaPath }, { backdropUrl: mediaPath }],
+        },
+      }),
+      prisma.episode.count({
+        where: {
+          OR: [{ playbackUrl: mediaPath }, { thumbnailUrl: mediaPath }],
+        },
+      }),
+    ]);
+
+    if (movieRefs + seriesRefs + episodeRefs > 0) continue;
+
+    if (StorageService.isS3Enabled()) {
+      await StorageService.deleteObject(key).catch(() => undefined);
+    }
+
+    const localFilePath = path.resolve(UPLOADS_ROOT, key);
+    const uploadsPrefix = `${path.resolve(UPLOADS_ROOT)}${path.sep}`;
+    if (localFilePath.startsWith(uploadsPrefix) && fs.existsSync(localFilePath)) {
+      await fs.promises.unlink(localFilePath).catch(() => undefined);
+    }
+  }
+}
+
+function mergeCastFromString(
+  rawCast: string,
+  existingCast: unknown,
+): Array<{ name: string; role: string; photoUrl?: string }> {
+  const existingMap = new Map<
+    string,
+    { name: string; role: string; photoUrl?: string }
+  >();
+  if (Array.isArray(existingCast)) {
+    for (const entry of existingCast) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as { name?: unknown }).name === "string"
+      ) {
+        const castObj = entry as {
+          name: string;
+          role?: unknown;
+          photoUrl?: unknown;
+        };
+        const key = castObj.name.trim().toLowerCase();
+        if (key && !existingMap.has(key)) {
+          existingMap.set(key, {
+            name: castObj.name.trim(),
+            role:
+              typeof castObj.role === "string" && castObj.role.trim()
+                ? castObj.role.trim()
+                : "Cast",
+            ...(typeof castObj.photoUrl === "string" && castObj.photoUrl.trim()
+              ? { photoUrl: castObj.photoUrl.trim() }
+              : {}),
+          });
+        }
+      }
+    }
+  }
+
+  return rawCast
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((name) => {
+      const prev = existingMap.get(name.toLowerCase());
+      if (prev) {
+        return {
+          name,
+          role: prev.role,
+          ...(prev.photoUrl ? { photoUrl: prev.photoUrl } : {}),
+        };
+      }
+      return { name, role: "Cast" };
+    });
 }
 
 async function resolvePriceColumns(input: {
@@ -82,14 +209,20 @@ async function resolvePriceColumns(input: {
 export const AdminService = {
   async dashboard() {
     const now = new Date();
+    const sixMonthsStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+
     const [
       totalUsers,
       activePremGrouped,
       totalMovies,
       totalSeries,
       totalEpisodes,
-      transactions,
-      movies,
+      totalTransactions,
+      revenueAgg,
+      topUpAgg,
+      monthlyRows,
+      unlockGroups,
+      recentRows,
     ] = await Promise.all([
       prisma.user.count(),
       prisma.premiumSubscription.groupBy({
@@ -99,24 +232,52 @@ export const AdminService = {
       prisma.movie.count(),
       prisma.series.count(),
       prisma.episode.count(),
+      prisma.walletTransaction.count(),
+      // Recognized platform revenue = paid unlocks + Premium subscriptions (DB-side SUM, O(1) memory)
+      prisma.walletTransaction.aggregate({
+        where: {
+          status: "COMPLETED",
+          type: {
+            in: ["MOVIE_UNLOCK", "EPISODE_UNLOCK", "SUBSCRIPTION_PAYMENT"],
+          },
+        },
+        _sum: { amount: true },
+      }),
+      prisma.walletTransaction.aggregate({
+        where: { status: "COMPLETED", type: "TOP_UP" },
+        _sum: { amount: true },
+      }),
+      prisma.$queryRaw<Array<{ month_start: Date; revenue: bigint | number }>>`
+        SELECT date_trunc('month', "createdAt") AS month_start,
+               COALESCE(SUM(ABS(amount)), 0)::bigint AS revenue
+        FROM wallet_transactions
+        WHERE status::text = 'COMPLETED'
+          AND type::text IN ('MOVIE_UNLOCK', 'EPISODE_UNLOCK', 'SUBSCRIPTION_PAYMENT')
+          AND "createdAt" >= ${sixMonthsStart}
+        GROUP BY 1
+        ORDER BY 1 ASC
+      `,
+      prisma.walletTransaction.groupBy({
+        by: ["movieId"],
+        where: {
+          type: "MOVIE_UNLOCK",
+          status: "COMPLETED",
+          movieId: { not: null },
+        },
+        _count: { _all: true },
+      }),
       prisma.walletTransaction.findMany({
         orderBy: { createdAt: "desc" },
+        take: 8,
         include: { user: { select: { name: true, email: true } } },
-      }),
-      prisma.movie.findMany({
-        select: { id: true, title: true, popularity: true },
-        orderBy: { popularity: "desc" },
-        take: 10,
       }),
     ]);
 
     const premiumUsers = activePremGrouped.length;
-    const totalTransactions = transactions.length;
-    const totalRevenue = transactions
-      .filter((t) => t.type === "TOP_UP" && t.status === "COMPLETED")
-      .reduce((sum, t) => sum + t.amount, 0);
+    const totalRevenue = Math.abs(revenueAgg._sum.amount ?? 0);
+    const totalTopUps = topUpAgg._sum.amount ?? 0;
 
-    // Group monthly top-up volume (last 6 months)
+    // Group monthly recognized revenue (last 6 months) from at most 6 aggregated rows
     const monthNames = [
       "Jan",
       "Feb",
@@ -137,31 +298,46 @@ export const AdminService = {
       const label = `${monthNames[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
       monthBuckets.set(label, 0);
     }
-    for (const tx of transactions) {
-      if (tx.type === "TOP_UP" && tx.status === "COMPLETED") {
-        const d = tx.createdAt;
-        const label = `${monthNames[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
-        if (monthBuckets.has(label)) {
-          monthBuckets.set(label, (monthBuckets.get(label) ?? 0) + tx.amount);
-        }
+    for (const row of monthlyRows) {
+      const d = new Date(row.month_start);
+      const label = `${monthNames[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`;
+      if (monthBuckets.has(label)) {
+        monthBuckets.set(label, Number(row.revenue));
       }
     }
     const revenueData = Array.from(monthBuckets.entries()).map(
       ([month, revenue]) => ({ month, revenue }),
     );
 
-    // Count movie unlocks per movie
+    // Top 5 most unlocked movies (combine unlock counts with top popular fallback)
     const unlockCounts = new Map<string, number>();
-    for (const tx of transactions) {
-      if (
-        tx.type === "MOVIE_UNLOCK" &&
-        tx.status === "COMPLETED" &&
-        tx.movieId
-      ) {
-        unlockCounts.set(tx.movieId, (unlockCounts.get(tx.movieId) ?? 0) + 1);
-      }
+    for (const g of unlockGroups) {
+      if (g.movieId) unlockCounts.set(g.movieId, g._count._all);
     }
-    const topMovies = movies
+    const unlockedIds = Array.from(unlockCounts.keys());
+    const [unlockedMovies, popularMovies] = await Promise.all([
+      unlockedIds.length > 0
+        ? prisma.movie.findMany({
+            where: { id: { in: unlockedIds } },
+            select: { id: true, title: true, popularity: true },
+          })
+        : Promise.resolve([]),
+      prisma.movie.findMany({
+        select: { id: true, title: true, popularity: true },
+        orderBy: { popularity: "desc" },
+        take: 10,
+      }),
+    ]);
+
+    const candidateMovies = new Map<
+      string,
+      { id: string; title: string; popularity: number }
+    >();
+    for (const m of [...unlockedMovies, ...popularMovies]) {
+      candidateMovies.set(m.id, m);
+    }
+
+    const topMovies = Array.from(candidateMovies.values())
       .map((m) => ({
         title: m.title,
         unlocks: unlockCounts.get(m.id) ?? 0,
@@ -171,13 +347,11 @@ export const AdminService = {
       .slice(0, 5)
       .map(({ title, unlocks }) => ({ title, unlocks }));
 
-    const recentTransactions: AdminTxDTO[] = transactions
-      .slice(0, 8)
-      .map((tx) => ({
-        ...mapTxDTO(tx),
-        userName: tx.user.name,
-        userEmail: tx.user.email,
-      }));
+    const recentTransactions: AdminTxDTO[] = recentRows.map((tx) => ({
+      ...mapTxDTO(tx),
+      userName: tx.user.name,
+      userEmail: tx.user.email,
+    }));
 
     return {
       totalUsers,
@@ -187,6 +361,7 @@ export const AdminService = {
       totalEpisodes,
       totalTransactions,
       totalRevenue,
+      totalTopUps,
       revenueData,
       topMovies,
       recentTransactions,
@@ -239,6 +414,7 @@ export const AdminService = {
     runtimeMinutes: number;
     director?: string | undefined;
     cast?: string | undefined;
+    voteAverage?: number | undefined;
     accessMode: "FREE" | "LOCKED";
     priceSource?: PriceSourceLabel | undefined;
     customPrice?: number | undefined;
@@ -274,7 +450,10 @@ export const AdminService = {
         runtimeMinutes: input.runtimeMinutes,
         director: input.director?.trim() || "Unknown Director",
         cast: castList,
-        voteAverage: 8.0,
+        voteAverage:
+          input.voteAverage !== undefined
+            ? Math.round(input.voteAverage * 10) / 10
+            : 8.0,
         popularity: 85.0,
         isFeatured: input.isFeatured ?? false,
         publicationStatus: input.publicationStatus,
@@ -286,6 +465,7 @@ export const AdminService = {
       include: { pricePreset: true },
     });
 
+    invalidateCatalogCaches();
     const presetSources = await getPresetSources();
     return mapMovie(created, presetSources, "raw");
   },
@@ -293,6 +473,17 @@ export const AdminService = {
   async updateMovie(
     id: string,
     input: {
+      title?: string | undefined;
+      originalTitle?: string | undefined;
+      overview?: string | undefined;
+      posterUrl?: string | undefined;
+      backdropUrl?: string | undefined;
+      genres?: string[] | undefined;
+      releaseYear?: number | undefined;
+      runtimeMinutes?: number | undefined;
+      director?: string | undefined;
+      cast?: string | undefined;
+      voteAverage?: number | undefined;
       publicationStatus?: "PUBLISHED" | "HIDDEN" | undefined;
       playbackUrl?: string | undefined;
       trailerUrl?: string | undefined;
@@ -338,6 +529,35 @@ export const AdminService = {
     const updated = await prisma.movie.update({
       where: { id },
       data: {
+        ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+        ...(input.originalTitle !== undefined
+          ? { originalTitle: input.originalTitle.trim() || null }
+          : {}),
+        ...(input.overview !== undefined
+          ? { overview: input.overview.trim() }
+          : {}),
+        ...(input.posterUrl !== undefined
+          ? { posterUrl: input.posterUrl.trim() }
+          : {}),
+        ...(input.backdropUrl !== undefined
+          ? { backdropUrl: input.backdropUrl.trim() || null }
+          : {}),
+        ...(input.genres !== undefined ? { genres: input.genres } : {}),
+        ...(input.releaseYear !== undefined
+          ? { releaseYear: input.releaseYear }
+          : {}),
+        ...(input.runtimeMinutes !== undefined
+          ? { runtimeMinutes: input.runtimeMinutes }
+          : {}),
+        ...(input.director !== undefined
+          ? { director: input.director.trim() || "Unknown Director" }
+          : {}),
+        ...(input.cast !== undefined
+          ? { cast: mergeCastFromString(input.cast, existing.cast) }
+          : {}),
+        ...(input.voteAverage !== undefined
+          ? { voteAverage: Math.round(input.voteAverage * 10) / 10 }
+          : {}),
         ...(input.publicationStatus !== undefined
           ? { publicationStatus: input.publicationStatus }
           : {}),
@@ -358,6 +578,28 @@ export const AdminService = {
       include: { pricePreset: true },
     });
 
+    // Clean up replaced uploaded media files (old mistaken videos / posters / backdrops)
+    const replacedUrls: Array<string | null | undefined> = [];
+    if (
+      existing.playbackUrl &&
+      existing.playbackUrl !== updated.playbackUrl
+    ) {
+      replacedUrls.push(existing.playbackUrl);
+    }
+    if (existing.posterUrl && existing.posterUrl !== updated.posterUrl) {
+      replacedUrls.push(existing.posterUrl);
+    }
+    if (
+      existing.backdropUrl &&
+      existing.backdropUrl !== updated.backdropUrl
+    ) {
+      replacedUrls.push(existing.backdropUrl);
+    }
+    if (replacedUrls.length > 0) {
+      void cleanupOrphanedMedia(replacedUrls).catch(() => undefined);
+    }
+
+    invalidateCatalogCaches();
     const presetSources = await getPresetSources();
     return mapMovie(updated, presetSources, "raw");
   },
@@ -369,42 +611,94 @@ export const AdminService = {
       defaultAccessMode?: "FREE" | "LOCKED" | undefined;
     },
   ): Promise<SeriesDTO> {
-    const existing = await prisma.series.findUnique({ where: { id } });
+    const existing = await prisma.series.findUnique({
+      where: { id },
+      include: { seasons: true },
+    });
     if (!existing) throw notFound("Series not found");
 
-    let presetPatch: { defaultPricePresetId?: string | null } = {};
+    let resolvedLockedPresetId: string | null = existing.defaultPricePresetId;
+    let resolvedLockedCustomPrice: number | null = existing.defaultCustomPrice;
+
     if (
       input.defaultAccessMode === "LOCKED" &&
-      !existing.defaultPricePresetId &&
-      !existing.defaultCustomPrice
+      !resolvedLockedPresetId &&
+      resolvedLockedCustomPrice == null
     ) {
       const p1 = await prisma.pricePreset.findFirst({
         where: { isActive: true },
         orderBy: { amount: "asc" },
       });
-      if (p1) presetPatch = { defaultPricePresetId: p1.id };
+      if (!p1) {
+        throw badRequest("No active Default Price 1 preset configured");
+      }
+      resolvedLockedPresetId = p1.id;
     }
 
-    const updated = await prisma.series.update({
-      where: { id },
-      data: {
-        ...(input.publicationStatus !== undefined
-          ? { publicationStatus: input.publicationStatus }
-          : {}),
-        ...(input.defaultAccessMode !== undefined
-          ? { defaultAccessMode: input.defaultAccessMode }
-          : {}),
-        ...presetPatch,
-      },
-      include: {
-        defaultPricePreset: true,
-        seasons: {
-          include: {
-            defaultPricePreset: true,
-            episodes: { include: { pricePreset: true } },
+    const updated = await prisma.$transaction(async (tx) => {
+      const nextSeries = await tx.series.update({
+        where: { id },
+        data: {
+          ...(input.publicationStatus !== undefined
+            ? { publicationStatus: input.publicationStatus }
+            : {}),
+          ...(input.defaultAccessMode !== undefined
+            ? {
+                defaultAccessMode: input.defaultAccessMode,
+                defaultPricePresetId:
+                  input.defaultAccessMode === "FREE"
+                    ? null
+                    : resolvedLockedPresetId,
+                defaultCustomPrice:
+                  input.defaultAccessMode === "FREE"
+                    ? null
+                    : resolvedLockedCustomPrice,
+              }
+            : {}),
+        },
+      });
+
+      // Cascade series-level FREE/LOCKED change to existing seasons so inheriting episodes reflect it immediately
+      if (input.defaultAccessMode === "FREE") {
+        await tx.season.updateMany({
+          where: { seriesId: id },
+          data: {
+            defaultAccessMode: "FREE",
+            defaultPricePresetId: null,
+            defaultCustomPrice: null,
+          },
+        });
+      } else if (input.defaultAccessMode === "LOCKED") {
+        for (const sn of existing.seasons) {
+          const hasSeasonPrice =
+            sn.defaultCustomPrice != null || sn.defaultPricePresetId != null;
+          await tx.season.update({
+            where: { id: sn.id },
+            data: {
+              defaultAccessMode: "LOCKED",
+              ...(hasSeasonPrice
+                ? {}
+                : {
+                    defaultPricePresetId: resolvedLockedPresetId,
+                    defaultCustomPrice: resolvedLockedCustomPrice,
+                  }),
+            },
+          });
+        }
+      }
+
+      return tx.series.findUniqueOrThrow({
+        where: { id: nextSeries.id },
+        include: {
+          defaultPricePreset: true,
+          seasons: {
+            include: {
+              defaultPricePreset: true,
+              episodes: { include: { pricePreset: true } },
+            },
           },
         },
-      },
+      });
     });
 
     const presetSources = await getPresetSources();
@@ -432,6 +726,21 @@ export const AdminService = {
     });
 
     await prisma.$transaction(async (tx) => {
+      // For applyMode="future": snapshot existing SEASON-inheriting episodes into OVERRIDE
+      // with the season's PREVIOUS settings BEFORE mutating the season, so old episodes keep their old price/mode.
+      if (input.applyMode === "future") {
+        await tx.episode.updateMany({
+          where: { seasonId, settingSource: "SEASON" },
+          data: {
+            settingSource: "OVERRIDE",
+            accessMode: season.defaultAccessMode,
+            pricePresetId: season.defaultPricePresetId,
+            customPrice: season.defaultCustomPrice,
+            unlockDurationHours: season.defaultUnlockDurationHours,
+          },
+        });
+      }
+
       await tx.season.update({
         where: { id: seasonId },
         data: {
@@ -463,37 +772,174 @@ export const AdminService = {
   async updateEpisode(
     episodeId: string,
     input: {
-      publicationStatus: "PUBLISHED" | "HIDDEN";
-      accessMode: "FREE" | "LOCKED";
+      episodeNumber?: number | undefined;
+      title?: string | undefined;
+      overview?: string | undefined;
+      durationMinutes?: number | undefined;
+      thumbnailUrl?: string | undefined;
+      playbackUrl?: string | undefined;
+      publicationStatus?: "PUBLISHED" | "HIDDEN" | undefined;
+      settingSource?: "SEASON" | "OVERRIDE" | undefined;
+      accessMode?: "FREE" | "LOCKED" | undefined;
       priceSource?: PriceSourceLabel | undefined;
       customPrice?: number | undefined;
-      unlockDurationHours: number;
-      playbackUrl?: string | undefined;
+      unlockDurationHours?: number | undefined;
     },
-  ) {
-    const ep = await prisma.episode.findUnique({ where: { id: episodeId } });
-    if (!ep) throw notFound("Episode not found");
-
-    const priceCols = await resolvePriceColumns({
-      accessMode: input.accessMode,
-      priceSource: input.priceSource,
-      customPrice: input.customPrice,
+  ): Promise<EpisodeDTO> {
+    const existing = await prisma.episode.findUnique({
+      where: { id: episodeId },
+      include: {
+        season: {
+          include: {
+            defaultPricePreset: true,
+            episodes: { include: { pricePreset: true } },
+          },
+        },
+      },
     });
+    if (!existing) throw notFound("Episode not found");
 
-    await prisma.episode.update({
+    if (
+      input.episodeNumber !== undefined &&
+      input.episodeNumber !== existing.episodeNumber
+    ) {
+      const duplicate = await prisma.episode.findUnique({
+        where: {
+          seasonId_episodeNumber: {
+            seasonId: existing.seasonId,
+            episodeNumber: input.episodeNumber,
+          },
+        },
+      });
+      if (duplicate) {
+        throw conflict(
+          `Episode ${input.episodeNumber} already exists in "${existing.season.title}"`,
+        );
+      }
+    }
+
+    const hasPricingInput =
+      input.accessMode !== undefined ||
+      input.priceSource !== undefined ||
+      input.customPrice !== undefined ||
+      input.unlockDurationHours !== undefined;
+
+    let accessPatch: {
+      settingSource?: "SEASON" | "OVERRIDE";
+      accessMode?: "FREE" | "LOCKED" | null;
+      pricePresetId?: string | null;
+      customPrice?: number | null;
+      unlockDurationHours?: number | null;
+    } = {};
+
+    if (input.settingSource === "SEASON") {
+      accessPatch = {
+        settingSource: "SEASON",
+        accessMode: null,
+        pricePresetId: null,
+        customPrice: null,
+        unlockDurationHours: null,
+      };
+    } else if (input.settingSource === "OVERRIDE" || hasPricingInput) {
+      const effectiveAccessMode =
+        input.accessMode ??
+        existing.accessMode ??
+        existing.season.defaultAccessMode;
+
+      let resolvedPricePresetId: string | null = null;
+      let resolvedCustomPrice: number | null = null;
+
+      if (effectiveAccessMode === "LOCKED") {
+        const explicitPriceProvided =
+          input.priceSource !== undefined || input.customPrice !== undefined;
+
+        if (explicitPriceProvided) {
+          const priceCols = await resolvePriceColumns({
+            accessMode: "LOCKED",
+            priceSource: input.priceSource,
+            customPrice: input.customPrice,
+          });
+          resolvedPricePresetId = priceCols.pricePresetId;
+          resolvedCustomPrice = priceCols.customPrice;
+        } else if (
+          existing.settingSource === "OVERRIDE" &&
+          (existing.customPrice != null || existing.pricePresetId != null)
+        ) {
+          // Preserve existing episode override price when only unlockDurationHours / accessMode was sent
+          resolvedPricePresetId = existing.pricePresetId;
+          resolvedCustomPrice = existing.customPrice;
+        } else if (
+          existing.season.defaultCustomPrice != null ||
+          existing.season.defaultPricePresetId != null
+        ) {
+          // Inherit season's configured price when promoting from SEASON to OVERRIDE without explicit price
+          resolvedPricePresetId = existing.season.defaultPricePresetId;
+          resolvedCustomPrice = existing.season.defaultCustomPrice;
+        } else {
+          const priceCols = await resolvePriceColumns({ accessMode: "LOCKED" });
+          resolvedPricePresetId = priceCols.pricePresetId;
+          resolvedCustomPrice = priceCols.customPrice;
+        }
+      }
+
+      accessPatch = {
+        settingSource: "OVERRIDE",
+        accessMode: effectiveAccessMode,
+        pricePresetId: resolvedPricePresetId,
+        customPrice: resolvedCustomPrice,
+        unlockDurationHours:
+          input.unlockDurationHours ??
+          existing.unlockDurationHours ??
+          existing.season.defaultUnlockDurationHours,
+      };
+    }
+
+    const updated = await prisma.episode.update({
       where: { id: episodeId },
       data: {
-        publicationStatus: input.publicationStatus,
-        settingSource: "OVERRIDE",
-        accessMode: priceCols.accessMode,
-        pricePresetId: priceCols.pricePresetId,
-        customPrice: priceCols.customPrice,
-        unlockDurationHours: input.unlockDurationHours,
+        ...(input.episodeNumber !== undefined
+          ? { episodeNumber: input.episodeNumber }
+          : {}),
+        ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+        ...(input.overview !== undefined
+          ? { overview: input.overview.trim() }
+          : {}),
+        ...(input.durationMinutes !== undefined
+          ? { durationMinutes: input.durationMinutes }
+          : {}),
+        ...(input.thumbnailUrl !== undefined
+          ? { thumbnailUrl: input.thumbnailUrl.trim() || null }
+          : {}),
         ...(input.playbackUrl !== undefined
           ? { playbackUrl: input.playbackUrl.trim() || null }
           : {}),
+        ...(input.publicationStatus !== undefined
+          ? { publicationStatus: input.publicationStatus }
+          : {}),
+        ...accessPatch,
       },
+      include: { pricePreset: true },
     });
+
+    const replacedUrls: Array<string | null | undefined> = [];
+    if (
+      existing.playbackUrl &&
+      existing.playbackUrl !== updated.playbackUrl
+    ) {
+      replacedUrls.push(existing.playbackUrl);
+    }
+    if (
+      existing.thumbnailUrl &&
+      existing.thumbnailUrl !== updated.thumbnailUrl
+    ) {
+      replacedUrls.push(existing.thumbnailUrl);
+    }
+    if (replacedUrls.length > 0) {
+      void cleanupOrphanedMedia(replacedUrls).catch(() => undefined);
+    }
+
+    const presetSources = await getPresetSources();
+    return mapEpisode(existing.season, updated, presetSources, "raw");
   },
 
   async createSeries(input: {
@@ -507,6 +953,7 @@ export const AdminService = {
     releaseYear: number;
     director?: string | undefined;
     cast?: string | undefined;
+    voteAverage?: number | undefined;
     defaultAccessMode: "FREE" | "LOCKED";
     defaultPriceSource?: PriceSourceLabel | undefined;
     defaultCustomPrice?: number | undefined;
@@ -545,7 +992,10 @@ export const AdminService = {
         releaseYear: input.releaseYear,
         director: input.director?.trim() || "Unknown Director",
         cast: castList,
-        voteAverage: 8.0,
+        voteAverage:
+          input.voteAverage !== undefined
+            ? Math.round(input.voteAverage * 10) / 10
+            : 8.0,
         popularity: 85.0,
         isFeatured: input.isFeatured ?? false,
         publicationStatus: input.publicationStatus,
@@ -788,6 +1238,7 @@ export const AdminService = {
         amount: Math.round(input.amount),
       },
     });
+    invalidateCatalogCaches();
 
     return {
       id: updated.id,
@@ -820,6 +1271,7 @@ export const AdminService = {
       }),
       prisma.pricePreset.delete({ where: { id } }),
     ]);
+    invalidateCatalogCaches();
   },
 
   async listUsers(): Promise<{ users: UserDTO[] }> {

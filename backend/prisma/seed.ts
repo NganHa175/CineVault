@@ -306,6 +306,12 @@ async function seedActivity(movieIds: Set<string>, episodeIds: Set<string>, seri
 // ─────────────────────────────────────────────────────────────
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "Refusing to run demo seed in production (NODE_ENV=production). Demo seed wipes all tables and creates hardcoded credentials.",
+    );
+  }
+
   console.log("Seeding CineVault...");
 
   await wipe();

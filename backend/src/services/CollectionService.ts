@@ -1,5 +1,7 @@
 // CollectionService — Favorites and Watch History backed by PostgreSQL
 import { prisma } from "../config/prisma";
+import { AccessService } from "./AccessService";
+import { invalidateUserRecommendationCache } from "./RecommendationService";
 import { notFound } from "../utils/httpError";
 import { normalizeMediaUrl } from "../utils/mediaUrl";
 
@@ -85,12 +87,14 @@ export const CollectionService = {
       });
       if (existing) {
         await prisma.favorite.delete({ where: { id: existing.id } });
+        invalidateUserRecommendationCache(userId);
         return { favorited: false };
       }
 
       const created = await prisma.favorite.create({
         data: { userId, movieId: movie.id },
       });
+      invalidateUserRecommendationCache(userId);
       return {
         favorited: true,
         favorite: {
@@ -144,51 +148,69 @@ export const CollectionService = {
       throw notFound("Favorite item not found");
     }
     await prisma.favorite.delete({ where: { id } });
+    invalidateUserRecommendationCache(userId);
   },
 
   async listHistory(userId: string): Promise<{ history: WatchHistoryDTO[] }> {
-    const rows = await prisma.watchHistory.findMany({
-      where: { userId },
-      orderBy: { lastWatchedAt: "desc" },
-      include: {
-        movie: {
-          select: {
-            id: true,
-            title: true,
-            posterUrl: true,
-            backdropUrl: true,
-            publicationStatus: true,
+    const [rows, activeAccesses] = await Promise.all([
+      prisma.watchHistory.findMany({
+        where: { userId },
+        orderBy: { lastWatchedAt: "desc" },
+        include: {
+          movie: {
+            select: {
+              id: true,
+              title: true,
+              posterUrl: true,
+              backdropUrl: true,
+              publicationStatus: true,
+            },
           },
-        },
-        episode: {
-          select: {
-            id: true,
-            title: true,
-            episodeNumber: true,
-            thumbnailUrl: true,
-            publicationStatus: true,
-            season: {
-              select: {
-                seasonNumber: true,
-                publicationStatus: true,
-                series: {
-                  select: {
-                    id: true,
-                    title: true,
-                    posterUrl: true,
-                    publicationStatus: true,
+          episode: {
+            select: {
+              id: true,
+              title: true,
+              episodeNumber: true,
+              thumbnailUrl: true,
+              publicationStatus: true,
+              season: {
+                select: {
+                  seasonNumber: true,
+                  publicationStatus: true,
+                  series: {
+                    select: {
+                      id: true,
+                      title: true,
+                      posterUrl: true,
+                      publicationStatus: true,
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+      prisma.contentAccess.findMany({
+        where: { userId, expiresAt: { gt: new Date() } },
+        select: { movieId: true, episodeId: true },
+      }),
+    ]);
+
+    const rentedMovieIds = new Set(
+      activeAccesses.map((a) => a.movieId).filter((id): id is string => Boolean(id)),
+    );
+    const rentedEpisodeIds = new Set(
+      activeAccesses.map((a) => a.episodeId).filter((id): id is string => Boolean(id)),
+    );
 
     const history: WatchHistoryDTO[] = [];
     for (const row of rows) {
-      if (row.movie && row.movie.publicationStatus === "PUBLISHED") {
+      if (
+        row.movie &&
+        (row.movie.publicationStatus === "PUBLISHED" ||
+          rentedMovieIds.has(row.movie.id))
+      ) {
         history.push({
           id: row.id,
           userId: row.userId,
@@ -204,9 +226,10 @@ export const CollectionService = {
         });
       } else if (
         row.episode &&
-        row.episode.publicationStatus === "PUBLISHED" &&
-        row.episode.season.publicationStatus === "PUBLISHED" &&
-        row.episode.season.series.publicationStatus === "PUBLISHED"
+        ((row.episode.publicationStatus === "PUBLISHED" &&
+          row.episode.season.publicationStatus === "PUBLISHED" &&
+          row.episode.season.series.publicationStatus === "PUBLISHED") ||
+          rentedEpisodeIds.has(row.episode.id))
       ) {
         const ep = row.episode;
         history.push({
@@ -253,8 +276,16 @@ export const CollectionService = {
         where: { id: input.contentId },
         select: { id: true, publicationStatus: true },
       });
-      if (!movie || movie.publicationStatus !== "PUBLISHED") {
+      if (!movie) {
         throw notFound("Movie not found");
+      }
+      if (movie.publicationStatus !== "PUBLISHED") {
+        const access = await AccessService.findActiveAccess(userId, {
+          movieId: movie.id,
+        });
+        if (!access) {
+          throw notFound("Movie not found");
+        }
       }
       await prisma.watchHistory.upsert({
         where: { userId_movieId: { userId, movieId: input.contentId } },
@@ -270,6 +301,7 @@ export const CollectionService = {
           lastWatchedAt: new Date(),
         },
       });
+      invalidateUserRecommendationCache(userId);
       return;
     }
 
@@ -286,13 +318,20 @@ export const CollectionService = {
         },
       },
     });
-    if (
-      !ep ||
-      ep.publicationStatus !== "PUBLISHED" ||
-      ep.season.publicationStatus !== "PUBLISHED" ||
-      ep.season.series.publicationStatus !== "PUBLISHED"
-    ) {
+    if (!ep) {
       throw notFound("Episode not found");
+    }
+    const epPublished =
+      ep.publicationStatus === "PUBLISHED" &&
+      ep.season.publicationStatus === "PUBLISHED" &&
+      ep.season.series.publicationStatus === "PUBLISHED";
+    if (!epPublished) {
+      const access = await AccessService.findActiveAccess(userId, {
+        episodeId: ep.id,
+      });
+      if (!access) {
+        throw notFound("Episode not found");
+      }
     }
 
     await prisma.watchHistory.upsert({
@@ -321,5 +360,6 @@ export const CollectionService = {
 
   async clearHistory(userId: string): Promise<void> {
     await prisma.watchHistory.deleteMany({ where: { userId } });
+    invalidateUserRecommendationCache(userId);
   },
 };

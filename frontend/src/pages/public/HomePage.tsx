@@ -12,6 +12,7 @@ import MovieCard from "@/features/movies/MovieCard";
 import { HorizontalScroll } from "@/features/movies/HorizontalScroll";
 import Button from "@/components/ui/Button";
 import { PremiumBadge } from "@/components/ui/Badge";
+import { HorizontalRowSkeleton } from "@/components/ui/Skeleton";
 import { useAuth } from "@/hooks/useAuth";
 import { PREMIUM_PRICE } from "@/mocks/pricing";
 import {
@@ -42,18 +43,18 @@ export default function HomePage() {
   const { isAuthenticated, currentUser, getAccess } = useAuth();
   const navigate = useNavigate();
 
-  const { data: movies = [] } = useQuery({
+  const { data: movies = [], isLoading: loadingMovies } = useQuery({
     queryKey: ["movies", "published"],
     queryFn: () => getPublishedMovies(),
   });
 
-  const { data: watchHistory = [] } = useQuery({
+  const { data: watchHistory = [], isLoading: loadingHistory } = useQuery({
     queryKey: ["collections", "history", currentUser?.id],
     queryFn: getWatchHistory,
     enabled: isAuthenticated,
   });
 
-  const { data: recommended = [] } = useQuery({
+  const { data: recommended = [], isLoading: loadingRecommended } = useQuery({
     queryKey: ["movies", "recommendations", currentUser?.id],
     queryFn: () => getRecommendedMovies(10),
     enabled: isAuthenticated,
@@ -118,88 +119,103 @@ export default function HomePage() {
         <CategorySection />
 
         {/* Auth-only sections */}
-        {isAuthenticated && continueWatching.length > 0 && (
-          <section className="py-8">
-            <HorizontalScroll
-              title="Continue Watching"
-              subtitle="Pick up where you left off"
-            >
-              {continueWatching.map((h) => {
-                const movie = movies.find((m) => m.id === h.contentId);
-                if (!movie) return null;
-                return (
-                  <MovieCard
-                    key={h.id}
-                    item={movie}
-                    type="movie"
-                    showProgress
-                    progressSeconds={h.progressSeconds}
-                    totalSeconds={h.totalSeconds}
-                  />
-                );
-              })}
-            </HorizontalScroll>
-          </section>
+        {isAuthenticated && (loadingHistory || loadingMovies) ? (
+          <HorizontalRowSkeleton titleWidth="w-48" count={6} />
+        ) : (
+          isAuthenticated &&
+          continueWatching.length > 0 && (
+            <section className="py-8">
+              <HorizontalScroll
+                title="Continue Watching"
+                subtitle="Pick up where you left off"
+              >
+                {continueWatching.map((h) => {
+                  const movie = movies.find((m) => m.id === h.contentId);
+                  if (!movie) return null;
+                  return (
+                    <MovieCard
+                      key={h.id}
+                      item={movie}
+                      type="movie"
+                      showProgress
+                      progressSeconds={h.progressSeconds}
+                      totalSeconds={h.totalSeconds}
+                    />
+                  );
+                })}
+              </HorizontalScroll>
+            </section>
+          )
         )}
 
-        {isAuthenticated && recommended.length > 0 && (
-          <section className="py-8">
-            <HorizontalScroll
-              title="Recommended for You"
-              subtitle="Content-based matches from your watch history and favorites"
-            >
-              {recommended.map((rec) => (
-                <div
-                  key={rec.movie.id}
-                  className="flex-shrink-0"
-                  style={{ width: "clamp(130px, 18vw, 180px)" }}
-                >
+        {isAuthenticated && loadingRecommended ? (
+          <HorizontalRowSkeleton titleWidth="w-56" count={6} />
+        ) : (
+          isAuthenticated &&
+          recommended.length > 0 && (
+            <section className="py-8">
+              <HorizontalScroll
+                title="Recommended for You"
+                subtitle="Content-based matches from your watch history and favorites"
+              >
+                {recommended.map((rec) => (
+                  <div
+                    key={rec.movie.id}
+                    className="flex-shrink-0"
+                    style={{ width: "clamp(130px, 18vw, 180px)" }}
+                  >
+                    <MovieCard
+                      item={rec.movie}
+                      type="movie"
+                      className="w-full"
+                      onUnlock={(item) =>
+                        setUnlockTarget({ movie: item as Movie, type: "movie" })
+                      }
+                    />
+                    <p
+                      className="mt-1 truncate px-0.5 text-[11px] text-emerald-400"
+                      title={rec.reason}
+                    >
+                      {rec.matchScore}% match · {rec.reason}
+                    </p>
+                  </div>
+                ))}
+              </HorizontalScroll>
+            </section>
+          )
+        )}
+
+        {isAuthenticated && loadingMovies ? (
+          <HorizontalRowSkeleton titleWidth="w-44" count={6} />
+        ) : (
+          isAuthenticated &&
+          recentlyUnlocked.length > 0 && (
+            <section className="py-8">
+              <HorizontalScroll
+                title={
+                  unlockedMovies.length > 0
+                    ? "Unlocked Titles"
+                    : "Featured Locked Titles"
+                }
+                subtitle={
+                  unlockedMovies.length > 0
+                    ? "Content currently active in your library"
+                    : "Unlock individual movies with your Wallet"
+                }
+              >
+                {recentlyUnlocked.map((m) => (
                   <MovieCard
-                    item={rec.movie}
+                    key={m.id}
+                    item={m}
                     type="movie"
-                    className="w-full"
                     onUnlock={(item) =>
                       setUnlockTarget({ movie: item as Movie, type: "movie" })
                     }
                   />
-                  <p
-                    className="mt-1 truncate px-0.5 text-[11px] text-emerald-400"
-                    title={rec.reason}
-                  >
-                    {rec.matchScore}% match · {rec.reason}
-                  </p>
-                </div>
-              ))}
-            </HorizontalScroll>
-          </section>
-        )}
-
-        {isAuthenticated && recentlyUnlocked.length > 0 && (
-          <section className="py-8">
-            <HorizontalScroll
-              title={
-                unlockedMovies.length > 0
-                  ? "Unlocked Titles"
-                  : "Featured Locked Titles"
-              }
-              subtitle={
-                unlockedMovies.length > 0
-                  ? "Content currently active in your library"
-                  : "Unlock individual movies with your Wallet"
-              }
-            >
-              {recentlyUnlocked.map((m) => (
-                <MovieCard
-                  key={m.id}
-                  item={m}
-                  type="movie"
-                  onUnlock={(item) =>
-                    setUnlockTarget({ movie: item as Movie, type: "movie" })
-                  }
-                />
-              ))}
-            </HorizontalScroll>
-          </section>
+                ))}
+              </HorizontalScroll>
+            </section>
+          )
         )}
 
         {/* Features grid */}

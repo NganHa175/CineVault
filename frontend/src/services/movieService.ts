@@ -42,6 +42,37 @@ export async function getSeriesById(id: string): Promise<Series | null> {
   return data.series;
 }
 
+export type LeaderboardPeriod = "day" | "week" | "month" | "year" | "all";
+
+export interface LeaderboardItem {
+  rank: number;
+  movie: Movie;
+  hotScore: number;
+  views: number;
+  favorites: number;
+  unlocks: number;
+  trendLabel: string;
+}
+
+export interface LeaderboardResponse {
+  period: LeaderboardPeriod;
+  updatedAt: string;
+  items: LeaderboardItem[];
+}
+
+export async function getMovieLeaderboard(
+  period: LeaderboardPeriod = "week",
+  limit = 20,
+): Promise<LeaderboardResponse> {
+  const { data } = await apiClient.get<LeaderboardResponse>(
+    "/movies/leaderboard",
+    {
+      params: { period, limit },
+    },
+  );
+  return data;
+}
+
 export async function getEpisodeWatchDetail(
   episodeId: string,
 ): Promise<EpisodeWatchDetail> {

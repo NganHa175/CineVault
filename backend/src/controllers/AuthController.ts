@@ -1,11 +1,14 @@
-// AuthController — register, login, Google OAuth, current user, profile update
+// AuthController — register, login, Google OAuth, current user, profile & password flows
 import type { Request, Response } from "express";
 import { AuthService } from "../services/AuthService";
 import { parse } from "../utils/validate";
 import {
+  changePasswordSchema,
+  forgotPasswordSchema,
   googleAuthSchema,
   loginSchema,
   registerSchema,
+  resetPasswordSchema,
   updateProfileSchema,
 } from "../validators/auth.validator";
 
@@ -47,5 +50,26 @@ export const AuthController = {
     const data = parse(updateProfileSchema, req.body);
     const user = await AuthService.updateProfile(req.user!.userId, data);
     res.json({ message: "Profile updated", user });
+  },
+
+  // POST /api/auth/change-password
+  async changePassword(req: Request, res: Response) {
+    const data = parse(changePasswordSchema, req.body);
+    await AuthService.changePassword(req.user!.userId, data);
+    res.json({ message: "Password updated successfully" });
+  },
+
+  // POST /api/auth/forgot-password
+  async forgotPassword(req: Request, res: Response) {
+    const data = parse(forgotPasswordSchema, req.body);
+    const result = await AuthService.forgotPassword(data.email);
+    res.json(result);
+  },
+
+  // POST /api/auth/reset-password
+  async resetPassword(req: Request, res: Response) {
+    const data = parse(resetPasswordSchema, req.body);
+    await AuthService.resetPassword(data);
+    res.json({ message: "Password has been reset. You can now sign in." });
   },
 };

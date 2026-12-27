@@ -1,8 +1,10 @@
 // PremiumService — gói Premium: xem gói, mua gói bằng ví, trạng thái hiện tại
 import { prisma } from "../config/prisma";
-import { badRequest, notFound } from "../utils/httpError";
+import { badRequest, conflict, notFound } from "../utils/httpError";
 import { lockUserWallet } from "../utils/walletLock";
 import { mapTxDTO } from "./WalletService";
+
+const PREMIUM_DUPLICATE_WINDOW_MS = 60 * 1000;
 
 export const PremiumService = {
   // GET /api/premium/plans — các gói đang bật
@@ -28,6 +30,22 @@ export const PremiumService = {
       if (!plan || !plan.isActive) throw notFound("Không tìm thấy gói Premium");
 
       const user = await lockUserWallet(tx, userId);
+
+      // Chặn double-click / gửi trùng request mua Premium trong 60 giây
+      const now = new Date();
+      const recentPurchase = await tx.premiumSubscription.findFirst({
+        where: {
+          userId,
+          createdAt: { gt: new Date(now.getTime() - PREMIUM_DUPLICATE_WINDOW_MS) },
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      if (recentPurchase) {
+        throw conflict(
+          "Bạn vừa đăng ký gói Premium ngay trước đó. Vui lòng kiểm tra trạng thái tài khoản trước khi thực hiện lại.",
+        );
+      }
+
       if (user.walletBalance < plan.price) {
         throw badRequest(
           `Số dư ví không đủ (cần ${plan.price.toLocaleString("vi-VN")} VND, đang có ${user.walletBalance.toLocaleString("vi-VN")} VND)`,
@@ -35,7 +53,6 @@ export const PremiumService = {
       }
 
       // Gia hạn cộng dồn: nếu gói hiện tại còn hạn thì nối tiếp từ ngày hết hạn, không làm mất ngày còn lại
-      const now = new Date();
       const latestActive = await tx.premiumSubscription.findFirst({
         where: { userId, expirationDate: { gt: now } },
         orderBy: { expirationDate: "desc" },

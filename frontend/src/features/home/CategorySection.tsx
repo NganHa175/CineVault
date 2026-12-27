@@ -1,6 +1,7 @@
 import { useState, useRef } from "react";
 import { ChevronLeft, ChevronRight, ArrowRight } from "lucide-react";
 import { HOME_CATEGORIES } from "@/mocks/homeData";
+import { SkeletonImage } from "@/components/ui/Skeleton";
 import { useNavigate } from "react-router";
 
 export default function CategorySection() {
@@ -43,7 +44,12 @@ export default function CategorySection() {
           >
             <div className="grid grid-cols-2 gap-0.5 bg-muted/30">
               {cat.imgs.map((src, i) => (
-                <img key={i} src={src} alt="" className="w-full aspect-square object-cover" />
+                <SkeletonImage
+                  key={i}
+                  src={src}
+                  alt=""
+                  wrapperClassName="w-full aspect-square"
+                />
               ))}
             </div>
             <div className="flex items-center justify-between p-3 bg-card">

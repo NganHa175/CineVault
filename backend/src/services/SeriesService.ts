@@ -13,6 +13,7 @@ import { notFound } from "../utils/httpError";
 import {
   normalizeMediaUrl,
   resolvePlaybackUrl,
+  resolvePlaybackUrlAsync,
   type PlaybackVisibility,
 } from "../utils/mediaUrl";
 import { resolveEpisodeAccess } from "../utils/price";
@@ -236,7 +237,11 @@ export const SeriesService = {
     return { series: items, pagination: { total, page, limit } };
   },
 
-  async detail(id: string, viewer?: AccessUser | undefined) {
+  async detail(
+    id: string,
+    viewer?: AccessUser | undefined,
+    reqHostname?: string | undefined,
+  ) {
     const [series, presetSources] = await Promise.all([
       prisma.series.findUnique({
         where: { id },
@@ -252,35 +257,24 @@ export const SeriesService = {
       }),
       getPresetSources(),
     ]);
-    if (!series || series.publicationStatus !== "PUBLISHED") {
+    if (!series) {
       throw notFound("Series not found");
     }
-    const dto = mapSeries(series, presetSources, false);
 
-    // Map raw playback URLs from DB before gating them per-episode
-    const rawPlaybackByEpId = new Map<string, string | null>();
-    for (const sn of series.seasons) {
-      for (const ep of sn.episodes) {
-        rawPlaybackByEpId.set(ep.id, ep.playbackUrl);
-      }
-    }
-
-    // Batch entitlement lookup in 2 queries total (eliminates 2E N+1 queries)
-    const allEpisodes = dto.seasons.flatMap((sn) => sn.episodes);
-    const lockedEpIds = allEpisodes
-      .filter((ep) => ep.accessMode === "LOCKED")
-      .map((ep) => ep.id);
+    const allSeriesEpisodeIds = series.seasons.flatMap((sn) =>
+      sn.episodes.map((ep) => ep.id),
+    );
 
     let hasPremium = false;
     const activeAccessByEpId = new Map<string, Date>();
 
-    if (viewer && lockedEpIds.length > 0) {
+    if (viewer && allSeriesEpisodeIds.length > 0) {
       const [premium, accesses] = await Promise.all([
         AccessService.hasActivePremium(viewer.userId),
         prisma.contentAccess.findMany({
           where: {
             userId: viewer.userId,
-            episodeId: { in: lockedEpIds },
+            episodeId: { in: allSeriesEpisodeIds },
             expiresAt: { gt: new Date() },
           },
           orderBy: { expiresAt: "desc" },
@@ -294,11 +288,49 @@ export const SeriesService = {
       }
     }
 
+    const seriesPublished = series.publicationStatus === "PUBLISHED";
+    if (!seriesPublished && activeAccessByEpId.size === 0) {
+      throw notFound("Series not found");
+    }
+
+    // Build visible seasons & episodes: include normally published items PLUS any hidden episodes
+    // for which the current viewer still holds an active paid rental (ContentAccess).
     const accessMap = new Map<string, ViewerInfo>();
-    for (const sn of dto.seasons) {
-      for (const ep of sn.episodes) {
+    const visibleSeasons: SeasonDTO[] = [];
+
+    const sortedSeasons = [...series.seasons].sort(
+      (a, b) => a.seasonNumber - b.seasonNumber,
+    );
+
+    for (const sn of sortedSeasons) {
+      const seasonPublished =
+        seriesPublished && sn.publicationStatus === "PUBLISHED";
+      const sortedEpisodes = [...sn.episodes].sort(
+        (a, b) => a.episodeNumber - b.episodeNumber,
+      );
+
+      const visibleEpisodes: EpisodeDTO[] = [];
+      for (const ep of sortedEpisodes) {
+        const epPubliclyVisible =
+          seasonPublished && ep.publicationStatus === "PUBLISHED";
+        const paidExpiresAt = activeAccessByEpId.get(ep.id);
+
+        if (!epPubliclyVisible && !paidExpiresAt) {
+          continue;
+        }
+
+        const epDto = mapEpisode(sn, ep, presetSources, "omit");
         let epViewer: ViewerInfo;
-        if (ep.accessMode === "FREE") {
+
+        if (!epPubliclyVisible) {
+          // Hidden content: watchable strictly by the active paid renter until expiresAt
+          epViewer = {
+            isAuthenticated: true,
+            hasPremium: false,
+            accessExpiresAt: paidExpiresAt!.toISOString(),
+            canWatch: true,
+          };
+        } else if (epDto.accessMode === "FREE") {
           epViewer = {
             isAuthenticated: Boolean(viewer),
             hasPremium: false,
@@ -311,21 +343,52 @@ export const SeriesService = {
             canWatch: false,
           };
         } else {
-          const expiresAt = activeAccessByEpId.get(ep.id);
           epViewer = {
             isAuthenticated: true,
             hasPremium,
-            accessExpiresAt: expiresAt?.toISOString(),
-            canWatch: hasPremium || Boolean(expiresAt),
+            accessExpiresAt: paidExpiresAt?.toISOString(),
+            canWatch: hasPremium || Boolean(paidExpiresAt),
           };
         }
+
         accessMap.set(ep.id, epViewer);
-        ep.playbackUrl = resolvePlaybackUrl(rawPlaybackByEpId.get(ep.id), {
-          canWatch: epViewer.canWatch,
-          userId: viewer?.userId,
+        epDto.playbackUrl = await resolvePlaybackUrlAsync(
+          ep.playbackUrl,
+          {
+            canWatch: epViewer.canWatch,
+            userId: viewer?.userId,
+          },
+          { reqHostname },
+        );
+        visibleEpisodes.push(epDto);
+      }
+
+      if (seasonPublished || visibleEpisodes.length > 0) {
+        visibleSeasons.push({
+          id: sn.id,
+          seriesId: sn.seriesId,
+          seasonNumber: sn.seasonNumber,
+          title: sn.title,
+          overview: sn.overview ?? undefined,
+          airDate: sn.airDate?.toISOString(),
+          publicationStatus: sn.publicationStatus,
+          defaultAccessMode: sn.defaultAccessMode,
+          defaultPriceSource: resolvePriceSourceLabel(
+            sn.defaultCustomPrice,
+            sn.defaultPricePresetId,
+            presetSources,
+          ),
+          defaultCustomPrice: sn.defaultCustomPrice ?? undefined,
+          defaultUnlockDurationHours: sn.defaultUnlockDurationHours,
+          episodes: visibleEpisodes,
         });
       }
     }
+
+    const dto: SeriesDTO = {
+      ...mapSeries(series, presetSources, true),
+      seasons: visibleSeasons,
+    };
 
     return {
       series: dto,
@@ -334,27 +397,32 @@ export const SeriesService = {
   },
 
   // GET /api/series/episodes/:episodeId
-  async episodeDetail(episodeId: string, viewer?: AccessUser | undefined) {
+  async episodeDetail(
+    episodeId: string,
+    viewer?: AccessUser | undefined,
+    reqHostname?: string | undefined,
+  ) {
     const epRecord = await prisma.episode.findUnique({
       where: { id: episodeId },
       include: { season: { select: { seriesId: true } } },
     });
-    if (!epRecord || epRecord.publicationStatus !== "PUBLISHED") {
+    if (!epRecord) {
       throw notFound("Episode not found");
     }
 
     const { series, viewerByEpisode } = await this.detail(
       epRecord.season.seriesId,
       viewer,
+      reqHostname,
     );
 
     let activeSeason: SeasonDTO | undefined;
     let activeEpisode: EpisodeDTO | undefined;
-    const allPublishedEpisodes: EpisodeDTO[] = [];
+    const allVisibleEpisodes: EpisodeDTO[] = [];
 
     for (const sn of series.seasons) {
       for (const ep of sn.episodes) {
-        allPublishedEpisodes.push(ep);
+        allVisibleEpisodes.push(ep);
         if (ep.id === episodeId) {
           activeSeason = sn;
           activeEpisode = ep;
@@ -366,8 +434,8 @@ export const SeriesService = {
       throw notFound("Episode not found");
     }
 
-    const idx = allPublishedEpisodes.findIndex((e) => e.id === episodeId);
-    const nextEpisode = idx >= 0 ? allPublishedEpisodes[idx + 1] : undefined;
+    const idx = allVisibleEpisodes.findIndex((e) => e.id === episodeId);
+    const nextEpisode = idx >= 0 ? allVisibleEpisodes[idx + 1] : undefined;
 
     return {
       episode: activeEpisode,

@@ -22,6 +22,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Button from "@/components/ui/Button";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import {
   buildFileFingerprint,
@@ -731,9 +732,16 @@ export default function AdminSeriesEpisodeUploadTab({
             </div>
 
             {loadingSeries ? (
-              <p className="text-sm text-muted-foreground">
-                Loading series catalog...
-              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Skeleton className="h-3.5 w-24 rounded-md" />
+                  <Skeleton className="h-10 w-full rounded-xl" />
+                </div>
+                <div className="space-y-2">
+                  <Skeleton className="h-3.5 w-24 rounded-md" />
+                  <Skeleton className="h-10 w-full rounded-xl" />
+                </div>
+              </div>
             ) : seriesList.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-muted/20 p-6 text-center">
                 <p className="text-sm font-medium text-foreground">

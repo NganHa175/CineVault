@@ -2,6 +2,7 @@ import { apiClient } from "./apiClient";
 import type {
   AccessMode,
   Episode,
+  EpisodeSettingSource,
   Movie,
   PricePreset,
   PriceSource,
@@ -25,6 +26,7 @@ export interface DashboardData {
   totalEpisodes: number;
   totalTransactions: number;
   totalRevenue: number;
+  totalTopUps?: number;
   revenueData: { month: string; revenue: number }[];
   topMovies: { title: string; unlocks: number }[];
   recentTransactions: AdminTransaction[];
@@ -116,22 +118,40 @@ export async function uploadMovieVideoApi(
   return data.movie;
 }
 
+export interface UpdateMovieInput {
+  title?: string;
+  originalTitle?: string;
+  overview?: string;
+  posterUrl?: string;
+  backdropUrl?: string;
+  clearBackdrop?: boolean;
+  genres?: string[];
+  releaseYear?: number;
+  runtimeMinutes?: number;
+  director?: string;
+  cast?: string;
+  voteAverage?: number;
+  publicationStatus?: PublicationStatus;
+  playbackUrl?: string;
+  trailerUrl?: string;
+  accessMode?: AccessMode;
+  priceSource?: PriceSource;
+  customPrice?: number;
+  unlockDurationHours?: number;
+  isFeatured?: boolean;
+}
+
 export async function updateMovieApi(
   id: string,
-  input: {
-    publicationStatus?: PublicationStatus;
-    playbackUrl?: string;
-    trailerUrl?: string;
-    accessMode?: AccessMode;
-    priceSource?: PriceSource;
-    customPrice?: number;
-    unlockDurationHours?: number;
-    isFeatured?: boolean;
-  },
+  input: UpdateMovieInput | FormData,
 ): Promise<Movie> {
+  const isFormData = input instanceof FormData;
   const { data } = await apiClient.patch<{ movie: Movie }>(
     `/admin/movies/${id}`,
     input,
+    isFormData
+      ? { timeout: 0, headers: { "Content-Type": undefined } }
+      : undefined,
   );
   return data.movie;
 }
@@ -164,18 +184,35 @@ export async function updateSeasonApi(
   await apiClient.patch(`/admin/seasons/${seasonId}`, input);
 }
 
+export interface UpdateEpisodeInput {
+  episodeNumber?: number;
+  title?: string;
+  overview?: string;
+  durationMinutes?: number;
+  thumbnailUrl?: string;
+  clearThumbnail?: boolean;
+  playbackUrl?: string;
+  publicationStatus?: PublicationStatus;
+  settingSource?: EpisodeSettingSource;
+  accessMode?: AccessMode;
+  priceSource?: PriceSource;
+  customPrice?: number;
+  unlockDurationHours?: number;
+}
+
 export async function updateEpisodeApi(
   episodeId: string,
-  input: {
-    publicationStatus: PublicationStatus;
-    accessMode: AccessMode;
-    priceSource?: PriceSource;
-    customPrice?: number;
-    unlockDurationHours: number;
-    playbackUrl?: string;
-  },
-): Promise<void> {
-  await apiClient.patch(`/admin/episodes/${episodeId}`, input);
+  input: UpdateEpisodeInput | FormData,
+): Promise<Episode> {
+  const isFormData = input instanceof FormData;
+  const { data } = await apiClient.patch<{ episode: Episode }>(
+    `/admin/episodes/${episodeId}`,
+    input,
+    isFormData
+      ? { timeout: 0, headers: { "Content-Type": undefined } }
+      : undefined,
+  );
+  return data.episode;
 }
 
 export async function uploadSeriesApi(formData: FormData): Promise<Series> {
@@ -280,6 +317,39 @@ export async function getAllTransactions(): Promise<AdminTransaction[]> {
     "/admin/transactions",
   );
   return data.transactions;
+}
+
+export interface ImdbLookupResult {
+  imdbId: string;
+  imdbUrl: string;
+  title: string;
+  releaseYear?: number;
+  runtimeMinutes?: number;
+  imdbRating?: number;
+  imdbVotes?: string;
+  metascore?: number;
+  genres: string[];
+  director?: string;
+  cast?: string;
+  overview?: string;
+  posterUrl?: string;
+}
+
+export async function lookupImdbApi(input: {
+  imdbId?: string;
+  title?: string;
+  year?: number;
+  type?: "movie" | "series";
+}): Promise<ImdbLookupResult> {
+  const { data } = await apiClient.get<ImdbLookupResult>("/admin/imdb/lookup", {
+    params: {
+      ...(input.imdbId?.trim() ? { imdbId: input.imdbId.trim() } : {}),
+      ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+      ...(input.year ? { year: input.year } : {}),
+      ...(input.type ? { type: input.type } : {}),
+    },
+  });
+  return data;
 }
 
 export async function adjustUserWalletApi(input: {

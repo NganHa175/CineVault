@@ -5,7 +5,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ui/Modal";
 import { useAuth } from "@/hooks/useAuth";
-import { EmptyState } from "@/components/ui/Skeleton";
+import {
+  EmptyState,
+  HistoryListSkeleton,
+  SkeletonImage,
+} from "@/components/ui/Skeleton";
+import { resolveMediaUrl } from "@/lib/mediaUrl";
 import { getErrorMessage } from "@/services/apiClient";
 import {
   clearWatchHistoryApi,
@@ -74,9 +79,7 @@ export default function HistoryPage() {
       </div>
 
       {isLoading ? (
-        <div className="py-16 text-center text-sm text-muted-foreground">
-          Loading watch history...
-        </div>
+        <HistoryListSkeleton count={4} />
       ) : history.length === 0 ? (
         <EmptyState
           icon={History}
@@ -111,10 +114,10 @@ export default function HistoryPage() {
               >
                 <div className="flex-shrink-0 relative w-28 aspect-video rounded-xl overflow-hidden">
                   {h.posterUrl ? (
-                    <img
-                      src={h.posterUrl}
+                    <SkeletonImage
+                      src={resolveMediaUrl(h.posterUrl) ?? h.posterUrl}
                       alt={h.contentTitle}
-                      className="w-full h-full object-cover"
+                      wrapperClassName="w-full h-full"
                     />
                   ) : (
                     <div className="w-full h-full bg-muted flex items-center justify-center">

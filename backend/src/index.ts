@@ -3,8 +3,10 @@ import { env } from "./config/env";
 import { prisma } from "./config/prisma";
 import { createApp } from "./app";
 import { StorageService } from "./services/StorageService";
+import { ZaloPayService } from "./services/ZaloPayService";
 
 const app = createApp();
+const ZALOPAY_RECONCILE_INTERVAL_MS = 2 * 60 * 1000;
 
 async function main() {
   // Kết nối database ngay khi khởi động để phát hiện lỗi sớm
@@ -31,6 +33,25 @@ async function main() {
   // Disable HTTP request timeouts so large video uploads and chunk assembly never drop mid-stream
   server.requestTimeout = 0;
   server.headersTimeout = 0;
+
+  // Periodically reconcile stale PENDING ZaloPay top-up orders (recovers payments when user closed tab)
+  const reconcileTimer = setInterval(() => {
+    void ZaloPayService.reconcilePendingOrders()
+      .then((stats) => {
+        if (stats.credited > 0 || stats.failed > 0) {
+          console.log(
+            `💳 ZaloPay reconciler: checked=${stats.checked}, credited=${stats.credited}, failed=${stats.failed}`,
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn(
+          "⚠️  ZaloPay reconciler error:",
+          err instanceof Error ? err.message : err,
+        );
+      });
+  }, ZALOPAY_RECONCILE_INTERVAL_MS);
+  reconcileTimer.unref();
 }
 
 main().catch((err) => {

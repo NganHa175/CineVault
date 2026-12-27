@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { AdminService } from "../services/AdminService";
 import { ChunkUploadService } from "../services/ChunkUploadService";
+import { ImdbService } from "../services/ImdbService";
 import { RecommendationService } from "../services/RecommendationService";
 import { StorageService } from "../services/StorageService";
 import { badRequest } from "../utils/httpError";
@@ -23,6 +24,7 @@ const createMovieSchema = z.object({
   runtimeMinutes: z.number().int().min(1),
   director: z.string().trim().optional(),
   cast: z.string().trim().optional(),
+  voteAverage: z.number().min(0).max(10).optional(),
   accessMode: z.enum(["FREE", "LOCKED"]),
   priceSource: priceSourceEnum.optional(),
   customPrice: z.number().min(0).optional(),
@@ -32,6 +34,20 @@ const createMovieSchema = z.object({
 });
 
 const updateMovieSchema = z.object({
+  title: z.string().trim().min(1, "Movie title is required").optional(),
+  originalTitle: z.string().trim().optional(),
+  overview: z.string().trim().min(1, "Overview is required").optional(),
+  posterUrl: z.string().trim().min(1, "Poster is required").optional(),
+  backdropUrl: z.string().trim().optional(),
+  genres: z
+    .array(z.string().trim().min(1))
+    .min(1, "Select at least one genre")
+    .optional(),
+  releaseYear: z.number().int().min(1888).max(2100).optional(),
+  runtimeMinutes: z.number().int().min(1).optional(),
+  director: z.string().trim().optional(),
+  cast: z.string().optional(),
+  voteAverage: z.number().min(0).max(10).optional(),
   publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]).optional(),
   playbackUrl: z.string().optional(),
   trailerUrl: z.string().optional(),
@@ -57,12 +73,18 @@ const updateSeasonSchema = z.object({
 });
 
 const updateEpisodeSchema = z.object({
-  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]),
-  accessMode: z.enum(["FREE", "LOCKED"]),
+  episodeNumber: z.number().int().min(1, "Episode number must be at least 1").optional(),
+  title: z.string().trim().min(1, "Episode title is required").optional(),
+  overview: z.string().trim().min(1, "Episode overview is required").optional(),
+  durationMinutes: z.number().int().min(1, "Duration must be at least 1 minute").optional(),
+  thumbnailUrl: z.string().optional(),
+  playbackUrl: z.string().optional(),
+  publicationStatus: z.enum(["PUBLISHED", "HIDDEN"]).optional(),
+  settingSource: z.enum(["SEASON", "OVERRIDE"]).optional(),
+  accessMode: z.enum(["FREE", "LOCKED"]).optional(),
   priceSource: priceSourceEnum.optional(),
   customPrice: z.number().min(0).optional(),
-  unlockDurationHours: z.number().int().min(1),
-  playbackUrl: z.string().trim().optional(),
+  unlockDurationHours: z.number().int().min(1).optional(),
 });
 
 const createSeriesSchema = z.object({
@@ -261,6 +283,10 @@ export const AdminController = {
           typeof body.cast === "string" && body.cast.trim()
             ? body.cast.trim()
             : undefined,
+        voteAverage:
+          body.voteAverage !== undefined && String(body.voteAverage).trim() !== ""
+            ? Number(body.voteAverage)
+            : undefined,
         accessMode: body.accessMode === "LOCKED" ? "LOCKED" : "FREE",
         priceSource:
           body.priceSource === "PRESET_1" ||
@@ -366,13 +392,179 @@ export const AdminController = {
     res.json(prediction);
   },
 
+  async lookupImdb(req: Request, res: Response) {
+    const imdbId =
+      typeof req.query.imdbId === "string" ? req.query.imdbId : undefined;
+    const title =
+      typeof req.query.title === "string" ? req.query.title : undefined;
+    const rawYear =
+      typeof req.query.year === "string" && req.query.year.trim()
+        ? Number(req.query.year)
+        : undefined;
+    const year =
+      rawYear !== undefined && Number.isInteger(rawYear) && rawYear >= 1888
+        ? rawYear
+        : undefined;
+    const type =
+      req.query.type === "movie" || req.query.type === "series"
+        ? req.query.type
+        : undefined;
+
+    const result = await ImdbService.lookup({ imdbId, title, year, type });
+    res.json(result);
+  },
+
   async updateMovie(req: Request, res: Response) {
-    const data = parse(updateMovieSchema, req.body);
-    const movie = await AdminService.updateMovie(
-      req.params.id as string,
-      data,
-    );
-    res.json({ message: "Movie updated", movie });
+    const filesMap = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+    const posterFile = filesMap.poster?.[0];
+    const backdropFile = filesMap.backdrop?.[0];
+    const uploadedS3Keys: string[] = [];
+
+    const cleanupFiles = () => {
+      for (const f of [posterFile, backdropFile]) {
+        if (f?.path && fs.existsSync(f.path)) {
+          fs.unlink(f.path, () => undefined);
+        }
+      }
+      for (const key of uploadedS3Keys) {
+        void StorageService.deleteObject(key).catch(() => undefined);
+      }
+    };
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      if (StorageService.isS3Enabled()) {
+        if (posterFile) {
+          const posterKey = `images/${posterFile.filename}`;
+          await StorageService.uploadFile(
+            posterFile.path,
+            posterKey,
+            posterFile.mimetype,
+          );
+          uploadedS3Keys.push(posterKey);
+          fs.unlink(posterFile.path, () => undefined);
+        }
+        if (backdropFile) {
+          const backdropKey = `images/${backdropFile.filename}`;
+          await StorageService.uploadFile(
+            backdropFile.path,
+            backdropKey,
+            backdropFile.mimetype,
+          );
+          uploadedS3Keys.push(backdropKey);
+          fs.unlink(backdropFile.path, () => undefined);
+        }
+      }
+
+      const toOptionalNumber = (val: unknown): number | undefined => {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === "number") return val;
+        if (typeof val === "string") {
+          const trimmed = val.trim();
+          if (!trimmed) return undefined;
+          return Number(trimmed);
+        }
+        return undefined;
+      };
+
+      const toOptionalBoolean = (val: unknown): boolean | undefined => {
+        if (typeof val === "boolean") return val;
+        if (val === "true") return true;
+        if (val === "false") return false;
+        return undefined;
+      };
+
+      let genres: string[] | undefined;
+      if (body.genres !== undefined) {
+        if (Array.isArray(body.genres)) {
+          genres = body.genres.map(String);
+        } else if (typeof body.genres === "string") {
+          try {
+            const parsed = JSON.parse(body.genres) as unknown;
+            genres = Array.isArray(parsed)
+              ? parsed.map(String)
+              : body.genres
+                  .split(",")
+                  .map((g) => g.trim())
+                  .filter(Boolean);
+          } catch {
+            genres = body.genres
+              .split(",")
+              .map((g) => g.trim())
+              .filter(Boolean);
+          }
+        }
+      }
+
+      const clearBackdrop =
+        body.clearBackdrop === true || body.clearBackdrop === "true";
+      const posterUrl = posterFile
+        ? `/uploads/images/${posterFile.filename}`
+        : typeof body.posterUrl === "string"
+          ? body.posterUrl
+          : undefined;
+      const backdropUrl = backdropFile
+        ? `/uploads/images/${backdropFile.filename}`
+        : clearBackdrop
+          ? ""
+          : typeof body.backdropUrl === "string"
+            ? body.backdropUrl
+            : undefined;
+
+      const data = parse(updateMovieSchema, {
+        ...(typeof body.title === "string" ? { title: body.title } : {}),
+        ...(typeof body.originalTitle === "string"
+          ? { originalTitle: body.originalTitle }
+          : {}),
+        ...(typeof body.overview === "string" ? { overview: body.overview } : {}),
+        ...(posterUrl !== undefined ? { posterUrl } : {}),
+        ...(backdropUrl !== undefined ? { backdropUrl } : {}),
+        ...(genres !== undefined ? { genres } : {}),
+        ...(toOptionalNumber(body.releaseYear) !== undefined
+          ? { releaseYear: toOptionalNumber(body.releaseYear) }
+          : {}),
+        ...(toOptionalNumber(body.runtimeMinutes) !== undefined
+          ? { runtimeMinutes: toOptionalNumber(body.runtimeMinutes) }
+          : {}),
+        ...(typeof body.director === "string" ? { director: body.director } : {}),
+        ...(typeof body.cast === "string" ? { cast: body.cast } : {}),
+        ...(toOptionalNumber(body.voteAverage) !== undefined
+          ? { voteAverage: toOptionalNumber(body.voteAverage) }
+          : {}),
+        ...(body.publicationStatus !== undefined
+          ? { publicationStatus: body.publicationStatus }
+          : {}),
+        ...(typeof body.playbackUrl === "string"
+          ? { playbackUrl: body.playbackUrl }
+          : {}),
+        ...(typeof body.trailerUrl === "string"
+          ? { trailerUrl: body.trailerUrl }
+          : {}),
+        ...(body.accessMode !== undefined ? { accessMode: body.accessMode } : {}),
+        ...(body.priceSource !== undefined
+          ? { priceSource: body.priceSource }
+          : {}),
+        ...(toOptionalNumber(body.customPrice) !== undefined
+          ? { customPrice: toOptionalNumber(body.customPrice) }
+          : {}),
+        ...(toOptionalNumber(body.unlockDurationHours) !== undefined
+          ? { unlockDurationHours: toOptionalNumber(body.unlockDurationHours) }
+          : {}),
+        ...(toOptionalBoolean(body.isFeatured) !== undefined
+          ? { isFeatured: toOptionalBoolean(body.isFeatured) }
+          : {}),
+      });
+
+      const movie = await AdminService.updateMovie(
+        req.params.id as string,
+        data,
+      );
+      res.json({ message: "Movie updated", movie });
+    } catch (err) {
+      cleanupFiles();
+      throw err;
+    }
   },
 
   async updateSeries(req: Request, res: Response) {
@@ -391,9 +583,93 @@ export const AdminController = {
   },
 
   async updateEpisode(req: Request, res: Response) {
-    const data = parse(updateEpisodeSchema, req.body);
-    await AdminService.updateEpisode(req.params.id as string, data);
-    res.json({ message: "Episode updated" });
+    const thumbnailFile = req.file;
+    let uploadedS3Key: string | null = null;
+
+    const cleanupFile = () => {
+      if (thumbnailFile?.path && fs.existsSync(thumbnailFile.path)) {
+        fs.unlink(thumbnailFile.path, () => undefined);
+      }
+      if (uploadedS3Key) {
+        void StorageService.deleteObject(uploadedS3Key).catch(() => undefined);
+      }
+    };
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      if (thumbnailFile && StorageService.isS3Enabled()) {
+        const thumbKey = `images/${thumbnailFile.filename}`;
+        await StorageService.uploadFile(
+          thumbnailFile.path,
+          thumbKey,
+          thumbnailFile.mimetype,
+        );
+        uploadedS3Key = thumbKey;
+        fs.unlink(thumbnailFile.path, () => undefined);
+      }
+
+      const toOptionalNumber = (val: unknown): number | undefined => {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === "number") return val;
+        if (typeof val === "string") {
+          const trimmed = val.trim();
+          if (!trimmed) return undefined;
+          return Number(trimmed);
+        }
+        return undefined;
+      };
+
+      const clearThumbnail =
+        body.clearThumbnail === true || body.clearThumbnail === "true";
+      const thumbnailUrl = thumbnailFile
+        ? `/uploads/images/${thumbnailFile.filename}`
+        : clearThumbnail
+          ? ""
+          : typeof body.thumbnailUrl === "string"
+            ? body.thumbnailUrl
+            : undefined;
+
+      const data = parse(updateEpisodeSchema, {
+        ...(toOptionalNumber(body.episodeNumber) !== undefined
+          ? { episodeNumber: toOptionalNumber(body.episodeNumber) }
+          : {}),
+        ...(typeof body.title === "string" ? { title: body.title } : {}),
+        ...(typeof body.overview === "string" ? { overview: body.overview } : {}),
+        ...(toOptionalNumber(body.durationMinutes) !== undefined
+          ? { durationMinutes: toOptionalNumber(body.durationMinutes) }
+          : {}),
+        ...(thumbnailUrl !== undefined ? { thumbnailUrl } : {}),
+        ...(typeof body.playbackUrl === "string"
+          ? { playbackUrl: body.playbackUrl }
+          : {}),
+        ...(body.publicationStatus !== undefined
+          ? { publicationStatus: body.publicationStatus }
+          : {}),
+        ...(body.settingSource !== undefined
+          ? { settingSource: body.settingSource }
+          : {}),
+        ...(body.accessMode !== undefined ? { accessMode: body.accessMode } : {}),
+        ...(body.priceSource !== undefined
+          ? { priceSource: body.priceSource }
+          : {}),
+        ...(toOptionalNumber(body.customPrice) !== undefined
+          ? { customPrice: toOptionalNumber(body.customPrice) }
+          : {}),
+        ...(toOptionalNumber(body.unlockDurationHours) !== undefined
+          ? { unlockDurationHours: toOptionalNumber(body.unlockDurationHours) }
+          : {}),
+      });
+
+      const episode = await AdminService.updateEpisode(
+        req.params.id as string,
+        data,
+      );
+      res.json({ message: "Episode updated", episode });
+    } catch (err) {
+      cleanupFile();
+      throw err;
+    }
   },
 
   async uploadSeries(req: Request, res: Response) {

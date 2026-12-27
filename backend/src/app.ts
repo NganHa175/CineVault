@@ -6,10 +6,31 @@ import express from "express";
 import { env } from "./config/env";
 import { prisma } from "./config/prisma";
 import { errorHandler } from "./middlewares/errorHandler";
-import { UPLOADS_ROOT } from "./middlewares/upload";
+import { IMAGES_DIR, VIDEOS_DIR } from "./middlewares/upload";
 import { apiRouter } from "./routes";
-import { StorageService } from "./services/StorageService";
-import { verifyAccessToken, verifyMediaToken } from "./utils/jwt";
+import { getMimeTypeForFilename, StorageService } from "./services/StorageService";
+import { verifyAccessToken, verifyMediaTokenPayload } from "./utils/jwt";
+
+const USER_ACTIVE_CACHE_TTL_MS = 15_000;
+const userActiveCache = new Map<string, { active: boolean; cachedAt: number }>();
+
+async function isUserActiveCached(userId: string): Promise<boolean> {
+  const cached = userActiveCache.get(userId);
+  const now = Date.now();
+  if (cached && now - cached.cachedAt < USER_ACTIVE_CACHE_TTL_MS) {
+    return cached.active;
+  }
+  const dbUser = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { accountStatus: true },
+  });
+  const active = dbUser?.accountStatus === "ACTIVE";
+  if (userActiveCache.size > 5000) {
+    userActiveCache.clear();
+  }
+  userActiveCache.set(userId, { active, cachedAt: now });
+  return active;
+}
 
 const FRONTEND_DIST_DIR = path.resolve(
   __dirname,
@@ -18,6 +39,42 @@ const FRONTEND_DIST_DIR = path.resolve(
   "frontend",
   "dist",
 );
+
+const RESOLVED_IMAGES_DIR = path.resolve(IMAGES_DIR);
+const RESOLVED_VIDEOS_DIR = path.resolve(VIDEOS_DIR);
+
+/**
+ * Extracts a single safe filename from a sub-mounted Express req.path (e.g. "/abc.mp4").
+ * Rejects any path traversal ("..", ".", nested "/", "\\", null bytes, or encoded tricks).
+ */
+function parseSingleSafeFileName(reqPath: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(reqPath);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("\0") || decoded.includes("\\")) {
+    return null;
+  }
+  const normalized = path.posix.normalize(decoded);
+  if (!normalized.startsWith("/")) return null;
+  const trimmed = normalized.slice(1);
+  if (
+    !trimmed ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("..")
+  ) {
+    return null;
+  }
+  // Ensure the raw path did not contain traversal segments like "/./x.mp4"
+  if (decoded !== `/${trimmed}`) {
+    return null;
+  }
+  return trimmed;
+}
 
 export function createApp() {
   const app = express();
@@ -34,102 +91,140 @@ export function createApp() {
   app.use(cors({ origin: allowedOrigins, credentials: true }));
   app.use(express.json({ limit: "10mb" }));
 
-  // Security gate for /uploads:
-  // - Never expose /uploads/tmp/* chunk staging files over HTTP
-  // - Require a valid short-lived signed stream token (or active ADMIN Bearer token) for /uploads/videos/*
-  app.use("/uploads", async (req, res, next) => {
-    let rawPath: string;
-    try {
-      rawPath = decodeURIComponent(req.path).replace(/^\/+/, "");
-    } catch {
-      return res.status(400).json({ message: "Invalid media path" });
+  // 1) Public media assets: /uploads/images/<filename> ONLY (never serves videos/ or tmp/)
+  app.use("/uploads/images", async (req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return res.status(405).json({ message: "Method not allowed" });
+    }
+    const fileName = parseSingleSafeFileName(req.path);
+    if (!fileName) {
+      return res.status(400).json({ message: "Invalid image path" });
     }
 
-    if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
-      return res.status(400).json({ message: "Invalid media path" });
-    }
-
-    if (rawPath === "tmp" || rawPath.startsWith("tmp/")) {
-      return res.status(404).json({ message: "Not found" });
-    }
-
-    if (rawPath.startsWith("videos/")) {
-      const queryToken =
-        typeof req.query.token === "string" ? req.query.token : "";
-      let authorized = queryToken ? verifyMediaToken(queryToken, rawPath) : false;
-
-      if (!authorized) {
-        const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith("Bearer ")) {
-          try {
-            const payload = verifyAccessToken(authHeader.slice(7).trim());
-            const dbUser = await prisma.user.findUnique({
-              where: { id: payload.sub },
-              select: { role: true, accountStatus: true },
-            });
-            authorized =
-              dbUser?.role === "ADMIN" && dbUser.accountStatus === "ACTIVE";
-          } catch {
-            authorized = false;
-          }
-        }
-      }
-
-      if (!authorized) {
-        return res
-          .status(403)
-          .json({ message: "Bạn chưa có quyền phát nội dung video này" });
+    if (StorageService.isS3Enabled()) {
+      try {
+        const served = await StorageService.streamToResponse(
+          `images/${fileName}`,
+          req,
+          res,
+        );
+        if (served) return;
+      } catch (err) {
+        return next(err);
       }
     }
 
-    return next();
+    const localFilePath = path.resolve(RESOLVED_IMAGES_DIR, fileName);
+    if (!localFilePath.startsWith(`${RESOLVED_IMAGES_DIR}${path.sep}`)) {
+      return res.status(400).json({ message: "Invalid image path" });
+    }
+    if (!fs.existsSync(localFilePath)) {
+      return res.status(404).json({ message: "Image not found" });
+    }
+
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.sendFile(localFilePath, { dotfiles: "deny" });
   });
 
-  // Serve uploaded movie videos (with HTTP Range 206 seeking) & poster/backdrop images.
-  // When STORAGE_DRIVER="s3", stream directly from S3-compatible object storage (RustFS/MinIO/R2)
-  // with transparent fallback to local disk if an object is not in S3 yet.
-  app.use("/uploads", async (req, res, next) => {
-    if (
-      !StorageService.isS3Enabled() ||
-      (req.method !== "GET" && req.method !== "HEAD")
-    ) {
-      return next();
+  // 2) Protected video streams: /uploads/videos/<filename>
+  // Never exposed through express.static(UPLOADS_ROOT); strictly requires signed media JWT or active ADMIN Bearer token.
+  app.use("/uploads/videos", async (req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return res.status(405).json({ message: "Method not allowed" });
     }
 
-    const rawPath = decodeURIComponent(req.path).replace(/^\/+/, "");
+    const fileName = parseSingleSafeFileName(req.path);
+    if (!fileName) {
+      return res.status(400).json({ message: "Invalid video path" });
+    }
 
-    try {
-      const served = await StorageService.streamToResponse(rawPath, req, res);
-      if (!served) {
-        return next();
+    const canonicalKey = `videos/${fileName}`;
+    const queryToken =
+      typeof req.query.token === "string" ? req.query.token : "";
+    const mediaPayload = queryToken
+      ? verifyMediaTokenPayload(queryToken, canonicalKey)
+      : null;
+    let authorized = false;
+
+    if (mediaPayload) {
+      // Also re-verify account status (15s TTL cache) so locking a user revokes playback promptly
+      authorized = mediaPayload.sub
+        ? await isUserActiveCached(mediaPayload.sub)
+        : true;
+    }
+
+    if (!authorized) {
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        try {
+          const payload = verifyAccessToken(authHeader.slice(7).trim());
+          const dbUser = await prisma.user.findUnique({
+            where: { id: payload.sub },
+            select: { role: true, accountStatus: true },
+          });
+          authorized =
+            dbUser?.role === "ADMIN" && dbUser.accountStatus === "ACTIVE";
+        } catch {
+          authorized = false;
+        }
       }
-    } catch (err) {
-      return next(err);
     }
+
+    if (!authorized) {
+      return res
+        .status(403)
+        .json({ message: "Bạn chưa có quyền phát nội dung video này" });
+    }
+
+    // Offload bandwidth: 302 redirect directly to short-lived S3 Pre-signed URL when reachable
+    if (StorageService.shouldUsePresignedUrl(req.hostname)) {
+      try {
+        const presignedUrl = await StorageService.getPresignedGetUrl(
+          canonicalKey,
+          env.MEDIA_TOKEN_TTL_SECONDS,
+        );
+        if (presignedUrl) {
+          res.setHeader("Cache-Control", "private, no-store");
+          return res.redirect(302, presignedUrl);
+        }
+      } catch (err) {
+        return next(err);
+      }
+    }
+
+    if (StorageService.isS3Enabled()) {
+      try {
+        const served = await StorageService.streamToResponse(
+          canonicalKey,
+          req,
+          res,
+        );
+        if (served) return;
+      } catch (err) {
+        return next(err);
+      }
+    }
+
+    const localFilePath = path.resolve(RESOLVED_VIDEOS_DIR, fileName);
+    if (!localFilePath.startsWith(`${RESOLVED_VIDEOS_DIR}${path.sep}`)) {
+      return res.status(400).json({ message: "Invalid video path" });
+    }
+    if (!fs.existsSync(localFilePath)) {
+      return res.status(404).json({ message: "Video not found" });
+    }
+
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Content-Type", getMimeTypeForFilename(fileName));
+    return res.sendFile(localFilePath, { dotfiles: "deny" });
   });
 
-  app.use(
-    "/uploads",
-    express.static(UPLOADS_ROOT, {
-      acceptRanges: true,
-      maxAge: "1d",
-      setHeaders: (res, filePath) => {
-        res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-        res.setHeader("Accept-Ranges", "bytes");
-        const ext = path.extname(filePath).toLowerCase();
-        if (ext === ".mkv" || ext === ".webm" || ext === ".mp4" || ext === ".m4v" || ext === ".mov") {
-          res.setHeader("Cache-Control", "private, max-age=3600");
-        }
-        if (ext === ".mkv") {
-          res.setHeader("Content-Type", "video/x-matroska");
-        } else if (ext === ".webm") {
-          res.setHeader("Content-Type", "video/webm");
-        } else if (ext === ".mp4" || ext === ".m4v") {
-          res.setHeader("Content-Type", "video/mp4");
-        }
-      },
-    }),
-  );
+  // 3) Deny all other /uploads/* paths (including /uploads/tmp/* and traversal attempts like /uploads/./videos/*)
+  app.use("/uploads", (_req, res) => {
+    res.status(404).json({ message: "Not found" });
+  });
 
   app.get("/health", (_req, res) => {
     res.json({

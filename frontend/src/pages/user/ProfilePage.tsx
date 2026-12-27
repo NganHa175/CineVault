@@ -1,18 +1,23 @@
-import { useState } from "react";
-import { User, Mail, Shield, Clock, Edit, Check, X } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { User, Mail, Shield, Clock, Edit, Check, X, KeyRound } from "lucide-react";
 import { Link } from "react-router";
 import { toast } from "sonner";
+import Button from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
 import { PremiumBadge } from "@/components/ui/Badge";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { getErrorMessage } from "@/services/apiClient";
-import { updateProfileApi } from "@/services/authService";
+import { changePasswordApi, updateProfileApi } from "@/services/authService";
 
 export default function ProfilePage() {
   const { currentUser, isAuthenticated, hasPremium, refreshUser } = useAuth();
   const [editing, setEditing] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [saving, setSaving] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
 
   if (!isAuthenticated || !currentUser) {
     return (
@@ -45,6 +50,34 @@ export default function ProfilePage() {
       toast.error(getErrorMessage(err, "Could not update profile"));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleChangePassword(e: FormEvent) {
+    e.preventDefault();
+    if (!currentPassword || !newPassword) {
+      toast.error("Please fill in your current and new password");
+      return;
+    }
+    if (newPassword.length < 6) {
+      toast.error("New password must be at least 6 characters");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error("Password confirmation does not match");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await changePasswordApi({ currentPassword, newPassword });
+      toast.success("Password updated successfully");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Could not change password"));
+    } finally {
+      setChangingPassword(false);
     }
   }
 
@@ -148,6 +181,65 @@ export default function ProfilePage() {
           </div>
         ))}
       </div>
+
+      {/* Security: Change Password */}
+      <form
+        onSubmit={handleChangePassword}
+        className="rounded-2xl border border-border bg-card p-6 mb-6 space-y-4"
+      >
+        <div className="flex items-center gap-2">
+          <KeyRound className="w-4 h-4 text-primary" />
+          <h3 className="text-sm font-bold text-foreground">
+            Security &amp; Password
+          </h3>
+        </div>
+        <div className="grid sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs text-muted-foreground mb-1">
+              Current Password
+            </label>
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-xl border border-border bg-muted px-3 py-2 text-sm text-foreground focus:border-primary/60 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-muted-foreground mb-1">
+              New Password
+            </label>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Min 6 characters"
+              className="w-full rounded-xl border border-border bg-muted px-3 py-2 text-sm text-foreground focus:border-primary/60 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-muted-foreground mb-1">
+              Confirm New Password
+            </label>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Repeat password"
+              className="w-full rounded-xl border border-border bg-muted px-3 py-2 text-sm text-foreground focus:border-primary/60 focus:outline-none"
+            />
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <Button type="submit" size="sm" loading={changingPassword}>
+            Update Password
+          </Button>
+        </div>
+      </form>
 
       {/* Quick links */}
       <div className="rounded-2xl border border-border bg-card p-4">

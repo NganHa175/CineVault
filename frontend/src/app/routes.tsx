@@ -7,6 +7,7 @@ import { RequireAdmin } from "@/components/routing/RequireAdmin";
 import HomePage from "@/pages/public/HomePage";
 import MoviesPage from "@/pages/public/MoviesPage";
 import SeriesPage from "@/pages/public/SeriesPage";
+import LeaderboardPage from "@/pages/public/LeaderboardPage";
 import SearchPage from "@/pages/public/SearchPage";
 import MovieDetailPage from "@/pages/public/MovieDetailPage";
 import SeriesDetailPage from "@/pages/public/SeriesDetailPage";
@@ -40,6 +41,7 @@ export const router = createBrowserRouter([
       { index: true, Component: HomePage },
       { path: "movies", Component: MoviesPage },
       { path: "series", Component: SeriesPage },
+      { path: "leaderboard", Component: LeaderboardPage },
       { path: "search", Component: SearchPage },
       { path: "movie/:movieId", Component: MovieDetailPage },
       { path: "series/:seriesId", Component: SeriesDetailPage },

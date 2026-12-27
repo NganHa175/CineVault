@@ -167,11 +167,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       publicationStatus: PublicationStatus;
       contentId: string;
     }): boolean => {
-      if (publicationStatus !== "PUBLISHED") return false;
+      const hasPaidAccess = Boolean(getAccess(contentId));
+      if (publicationStatus !== "PUBLISHED") return hasPaidAccess;
       if (accessMode === "FREE") return true;
       if (!currentUser) return false;
       if (hasPremium) return true;
-      return Boolean(getAccess(contentId));
+      return hasPaidAccess;
     },
     [currentUser, getAccess, hasPremium],
   );

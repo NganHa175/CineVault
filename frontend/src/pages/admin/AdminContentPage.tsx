@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { Select } from "@/components/ui/Select";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Skeleton, TableRowsSkeleton } from "@/components/ui/Skeleton";
 import { getErrorMessage } from "@/services/apiClient";
 import {
   getContentOverview,
@@ -229,7 +230,11 @@ export default function AdminContentPage() {
           />
         ))}
         <span className="ml-auto text-sm text-muted-foreground self-center">
-          {isLoading ? "Loading..." : `${filtered.length} items`}
+          {isLoading ? (
+            <Skeleton className="h-4 w-16 inline-block align-middle rounded-md" />
+          ) : (
+            `${filtered.length} items`
+          )}
         </span>
       </div>
 
@@ -258,7 +263,10 @@ export default function AdminContentPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((item) => (
+              {isLoading ? (
+                <TableRowsSkeleton rows={6} columns={8} />
+              ) : (
+                filtered.map((item) => (
                 <tr
                   key={`${item.type}-${item.id}`}
                   className="border-b border-border/50 hover:bg-muted/20"
@@ -349,7 +357,8 @@ export default function AdminContentPage() {
                     </div>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

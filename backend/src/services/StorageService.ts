@@ -15,6 +15,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { env } from "../config/env";
 
@@ -33,7 +34,30 @@ function resolveOpenRangeChunkBytes(start: number): number {
 }
 
 let s3Client: S3Client | null = null;
+let presignS3Client: S3Client | null = null;
 let bucketEnsured = false;
+
+function isLoopbackHost(hostname: string | undefined): boolean {
+  if (!hostname) return false;
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "127.0.0.1" || h === "::1";
+}
+
+function getPresignClient(): S3Client {
+  if (!presignS3Client) {
+    const endpoint = env.S3_PUBLIC_ENDPOINT || env.S3_ENDPOINT;
+    presignS3Client = new S3Client({
+      region: env.S3_REGION,
+      ...(endpoint ? { endpoint } : {}),
+      forcePathStyle: env.S3_FORCE_PATH_STYLE,
+      credentials: {
+        accessKeyId: env.S3_ACCESS_KEY,
+        secretAccessKey: env.S3_SECRET_KEY,
+      },
+    });
+  }
+  return presignS3Client;
+}
 
 interface CachedObjectMeta {
   size: number;
@@ -261,6 +285,55 @@ export const StorageService = {
     await getClient().send(
       new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
     );
+  },
+
+  /**
+   * Decides whether the browser can stream directly from S3/RustFS/R2 via Pre-signed URL
+   * (zero video bytes through Node.js — scales to 10,000+ concurrent viewers).
+   * In "auto" mode, automatically falls back to Express proxy if a remote client (e.g. Cloudflare Tunnel)
+   * cannot reach a localhost-only S3 endpoint.
+   */
+  shouldUsePresignedUrl(reqHostname?: string): boolean {
+    if (!this.isS3Enabled()) return false;
+    if (env.STREAM_MODE === "proxy") return false;
+    if (env.STREAM_MODE === "presigned") return true;
+
+    const effectiveEndpoint = env.S3_PUBLIC_ENDPOINT || env.S3_ENDPOINT;
+    if (!effectiveEndpoint) return false;
+
+    try {
+      const s3Host = new URL(effectiveEndpoint).hostname;
+      if (!isLoopbackHost(s3Host)) {
+        // Public S3 / Cloudflare R2 / CDN endpoint — always stream directly
+        return true;
+      }
+      // Localhost RustFS/MinIO — use direct Pre-signed URL when viewer is also local
+      return isLoopbackHost(reqHostname);
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * Generates a short-lived S3 SigV4 Pre-signed GET URL so browsers stream HTTP 206 chunks
+   * straight from Object Storage / CDN without passing media payload through Node.js.
+   * Returns null if the object is not in S3 (allowing transparent local-disk fallback).
+   */
+  async getPresignedGetUrl(
+    objectKey: string,
+    expiresInSeconds = env.MEDIA_TOKEN_TTL_SECONDS,
+  ): Promise<string | null> {
+    if (!this.isS3Enabled()) return null;
+    const meta = await getObjectMeta(getClient(), objectKey);
+    if (!meta) return null;
+
+    const command = new GetObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: objectKey,
+    });
+    return getSignedUrl(getPresignClient(), command, {
+      expiresIn: expiresInSeconds,
+    });
   },
 
   /**

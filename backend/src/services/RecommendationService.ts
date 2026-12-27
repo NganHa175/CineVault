@@ -296,35 +296,123 @@ function toFeatureInput(movie: MovieDTO): FeatureMovieInput {
   };
 }
 
-async function loadPublishedMovies(): Promise<MovieDTO[]> {
-  const [rows, presetSources] = await Promise.all([
-    prisma.movie.findMany({
-      where: { publicationStatus: "PUBLISHED" },
-      include: { pricePreset: true },
-      orderBy: { popularity: "desc" },
-    }),
-    getPresetSources(),
-  ]);
-  return rows.map((row) => mapMovie(row, presetSources));
+const CORPUS_CACHE_TTL_MS = 15 * 60 * 1000;
+const SIMILAR_CACHE_TTL_MS = 15 * 60 * 1000;
+const SIMILAR_CACHE_MAX_ENTRIES = 500;
+const PERSONALIZED_CACHE_TTL_MS = 3 * 60 * 1000;
+const PERSONALIZED_CACHE_MAX_ENTRIES = 2000;
+
+interface CachedCorpus {
+  movies: MovieDTO[];
+  movieById: Map<string, MovieDTO>;
+  encoded: Map<string, EncodedMovie>;
+  cachedAt: number;
+}
+
+let cachedCorpus: CachedCorpus | null = null;
+let inflightCorpusBuild: Promise<CachedCorpus> | null = null;
+
+const similarMoviesCache = new Map<
+  string,
+  { results: SimilarMovieResult[]; cachedAt: number }
+>();
+const personalizedCache = new Map<
+  string,
+  { results: PersonalizedRecommendationResult[]; cachedAt: number }
+>();
+
+function setBoundedCache<T>(
+  cache: Map<string, T>,
+  key: string,
+  value: T,
+  maxEntries: number,
+) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/** Call whenever Admin creates/updates catalog movies or pricing so TF-IDF vectors rebuild cleanly. */
+export function invalidateRecommendationCache() {
+  cachedCorpus = null;
+  similarMoviesCache.clear();
+  personalizedCache.clear();
+}
+
+/** Call when a specific user's Favorites or Watch History changes. */
+export function invalidateUserRecommendationCache(userId: string) {
+  for (const key of personalizedCache.keys()) {
+    if (key.startsWith(`${userId}:`)) {
+      personalizedCache.delete(key);
+    }
+  }
+}
+
+async function getEncodedPublishedCorpus(): Promise<CachedCorpus> {
+  if (cachedCorpus && Date.now() - cachedCorpus.cachedAt < CORPUS_CACHE_TTL_MS) {
+    return cachedCorpus;
+  }
+  if (inflightCorpusBuild) {
+    return inflightCorpusBuild;
+  }
+
+  // Coalesce concurrent cold builds so 10,000 simultaneous requests run TF-IDF exactly ONCE
+  inflightCorpusBuild = (async () => {
+    const [rows, presetSources] = await Promise.all([
+      prisma.movie.findMany({
+        where: { publicationStatus: "PUBLISHED" },
+        include: { pricePreset: true },
+        orderBy: { popularity: "desc" },
+      }),
+      getPresetSources(),
+    ]);
+    const movies = rows.map((row) => mapMovie(row, presetSources));
+    const movieById = new Map(movies.map((m) => [m.id, m]));
+    const encoded = encodeCorpus(movies.map(toFeatureInput));
+    const built: CachedCorpus = {
+      movies,
+      movieById,
+      encoded,
+      cachedAt: Date.now(),
+    };
+    cachedCorpus = built;
+    return built;
+  })();
+
+  try {
+    return await inflightCorpusBuild;
+  } finally {
+    inflightCorpusBuild = null;
+  }
 }
 
 export const RecommendationService = {
-  /** Algorithm 1: Top-N most similar movies for a given movieId */
+  /** Algorithm 1: Top-N most similar movies for a given movieId (cached for 15 min) */
   async getSimilarMovies(
     movieId: string,
     limit = 8,
   ): Promise<SimilarMovieResult[]> {
-    const movies = await loadPublishedMovies();
-    const targetMovie = movies.find((m) => m.id === movieId);
+    const safeLimit = Math.min(20, Math.max(1, limit));
+    const cacheKey = `${movieId}:${safeLimit}`;
+    const cached = similarMoviesCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < SIMILAR_CACHE_TTL_MS) {
+      return cached.results;
+    }
+
+    const { movies, movieById, encoded } = await getEncodedPublishedCorpus();
+    const targetMovie = movieById.get(movieId);
     if (!targetMovie) throw notFound("Movie not found");
 
-    const corpus = encodeCorpus(movies.map(toFeatureInput));
-    const targetEncoded = corpus.get(movieId)!;
+    const targetEncoded = encoded.get(movieId)!;
 
-    return movies
+    const results = movies
       .filter((candidate) => candidate.id !== movieId)
       .map((candidate) => {
-        const candidateEncoded = corpus.get(candidate.id)!;
+        const candidateEncoded = encoded.get(candidate.id)!;
         const comparison = compareMovies(targetEncoded, candidateEncoded);
         return {
           movie: candidate,
@@ -337,29 +425,44 @@ export const RecommendationService = {
           b.similarityScore - a.similarityScore ||
           b.movie.voteAverage - a.movie.voteAverage,
       )
-      .slice(0, Math.min(20, Math.max(1, limit)));
+      .slice(0, safeLimit);
+
+    setBoundedCache(
+      similarMoviesCache,
+      cacheKey,
+      { results, cachedAt: Date.now() },
+      SIMILAR_CACHE_MAX_ENTRIES,
+    );
+    return results;
   },
 
-  /** Personalized Top-N recommendations for a user using Algorithm 1 over their Favorites & Watch History */
+  /** Personalized Top-N recommendations for a user using cached TF-IDF corpus + per-user TTL cache */
   async getPersonalizedForUser(
     userId: string,
     limit = 10,
   ): Promise<PersonalizedRecommendationResult[]> {
-    const [movies, favorites, history] = await Promise.all([
-      loadPublishedMovies(),
-      prisma.favorite.findMany({
-        where: { userId, movieId: { not: null } },
-        select: { movieId: true },
-      }),
-      prisma.watchHistory.findMany({
-        where: { userId, movieId: { not: null } },
-        orderBy: { lastWatchedAt: "desc" },
-        select: { movieId: true, progressSeconds: true, totalSeconds: true },
-      }),
-    ]);
+    const safeLimit = Math.min(30, Math.max(1, limit));
+    const cacheKey = `${userId}:${safeLimit}`;
+    const cached = personalizedCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < PERSONALIZED_CACHE_TTL_MS) {
+      return cached.results;
+    }
+
+    const [{ movies, movieById, encoded }, favorites, history] =
+      await Promise.all([
+        getEncodedPublishedCorpus(),
+        prisma.favorite.findMany({
+          where: { userId, movieId: { not: null } },
+          select: { movieId: true },
+        }),
+        prisma.watchHistory.findMany({
+          where: { userId, movieId: { not: null } },
+          orderBy: { lastWatchedAt: "desc" },
+          select: { movieId: true, progressSeconds: true, totalSeconds: true },
+        }),
+      ]);
 
     if (movies.length === 0) return [];
-    const movieById = new Map(movies.map((m) => [m.id, m]));
 
     // Seed movies with interaction weights (favorites = 1.5, watch history = 1.0),
     // keeping only seeds that are currently PUBLISHED so hidden movies don't poison scoring.
@@ -381,14 +484,19 @@ export const RecommendationService = {
 
     // Cold-start fallback: new users (or users whose prior seeds are hidden) get top-rated popular titles
     if (seedWeights.size === 0) {
-      return movies.slice(0, limit).map((movie) => ({
+      const coldResults = movies.slice(0, safeLimit).map((movie) => ({
         movie,
         matchScore: Math.min(98, Math.round(movie.voteAverage * 10)),
         reason: "Popular on CineVault",
       }));
+      setBoundedCache(
+        personalizedCache,
+        cacheKey,
+        { results: coldResults, cachedAt: Date.now() },
+        PERSONALIZED_CACHE_MAX_ENTRIES,
+      );
+      return coldResults;
     }
-
-    const corpus = encodeCorpus(movies.map(toFeatureInput));
 
     const results: PersonalizedRecommendationResult[] = [];
 
@@ -396,7 +504,7 @@ export const RecommendationService = {
       if (completedIds.has(candidate.id) || seedWeights.has(candidate.id)) {
         continue;
       }
-      const candidateEncoded = corpus.get(candidate.id)!;
+      const candidateEncoded = encoded.get(candidate.id)!;
 
       let totalWeight = 0;
       let weightedSimSum = 0;
@@ -405,7 +513,7 @@ export const RecommendationService = {
       let bestReasons: string[] = [];
 
       for (const [seedId, weight] of seedWeights.entries()) {
-        const seedEncoded = corpus.get(seedId);
+        const seedEncoded = encoded.get(seedId);
         const seedMovie = movieById.get(seedId);
         if (!seedEncoded || !seedMovie) continue;
 
@@ -440,13 +548,21 @@ export const RecommendationService = {
       });
     }
 
-    return results
+    const finalResults = results
       .sort(
         (a, b) =>
           b.matchScore - a.matchScore ||
           b.movie.voteAverage - a.movie.voteAverage,
       )
-      .slice(0, limit);
+      .slice(0, safeLimit);
+
+    setBoundedCache(
+      personalizedCache,
+      cacheKey,
+      { results: finalResults, cachedAt: Date.now() },
+      PERSONALIZED_CACHE_MAX_ENTRIES,
+    );
+    return finalResults;
   },
 
   /** Module 1 + Module 2 (Table 2): Predict popularity class for an upcoming/draft movie */
@@ -458,7 +574,7 @@ export const RecommendationService = {
     cast?: string | undefined;
     keywords?: string[] | undefined;
   }): Promise<PopularityPredictionResult> {
-    const movies = await loadPublishedMovies();
+    const { movies } = await getEncodedPublishedCorpus();
 
     const draftId = "__upcoming_draft__";
     const castNames = input.cast

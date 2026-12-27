@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Search } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import MovieCard from "@/features/movies/MovieCard";
+import { MovieGridSkeleton, Skeleton } from "@/components/ui/Skeleton";
 import { getPublishedMovies, getPublishedSeries } from "@/services/movieService";
 
 export default function SearchPage() {
@@ -48,7 +49,13 @@ export default function SearchPage() {
       )}
 
       {trimmed && isLoading && (
-        <p className="text-muted-foreground text-sm mb-6">Searching...</p>
+        <div className="space-y-4">
+          <Skeleton className="h-4 w-36 rounded-md" />
+          <MovieGridSkeleton
+            count={6}
+            columnsClass="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6"
+          />
+        </div>
       )}
 
       {movies.length > 0 && (
