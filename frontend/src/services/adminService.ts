@@ -16,6 +16,16 @@ import type {
 export interface AdminTransaction extends WalletTransaction {
   userName?: string;
   userEmail?: string;
+  isRefunded?: boolean;
+}
+
+export interface PaginatedAdminTransactions {
+  transactions: AdminTransaction[];
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+  };
 }
 
 export interface DashboardData {
@@ -305,11 +315,27 @@ export async function getAllUsers(): Promise<User[]> {
   return data.users;
 }
 
+export interface UpdateUserStatusResponse {
+  message: string;
+  accountStatus: "ACTIVE" | "LOCKED";
+  banReason: string | null;
+  bannedAt: string | null;
+  forcedLogoutSessions: number;
+}
+
 export async function updateUserStatusApi(
   userId: string,
   accountStatus: "ACTIVE" | "LOCKED",
-): Promise<void> {
-  await apiClient.patch(`/admin/users/${userId}/status`, { accountStatus });
+  reason?: string,
+): Promise<UpdateUserStatusResponse> {
+  const { data } = await apiClient.patch<UpdateUserStatusResponse>(
+    `/admin/users/${userId}/status`,
+    {
+      accountStatus,
+      ...(reason !== undefined ? { reason } : {}),
+    },
+  );
+  return data;
 }
 
 export async function getAllTransactions(): Promise<AdminTransaction[]> {
@@ -317,6 +343,39 @@ export async function getAllTransactions(): Promise<AdminTransaction[]> {
     "/admin/transactions",
   );
   return data.transactions;
+}
+
+export async function getAdminTransactionsPage(params: {
+  page?: number;
+  limit?: number;
+  type?: string;
+  status?: string;
+  q?: string;
+}): Promise<PaginatedAdminTransactions> {
+  const { data } = await apiClient.get<PaginatedAdminTransactions>(
+    "/admin/transactions",
+    {
+      params: {
+        page: params.page ?? 1,
+        limit: params.limit ?? 20,
+        ...(params.type ? { type: params.type } : {}),
+        ...(params.status ? { status: params.status } : {}),
+        ...(params.q?.trim() ? { q: params.q.trim() } : {}),
+      },
+    },
+  );
+  return data;
+}
+
+export async function refundTransactionApi(
+  transactionId: string,
+  reason: string,
+): Promise<AdminTransaction> {
+  const { data } = await apiClient.post<{
+    message: string;
+    transaction: AdminTransaction;
+  }>(`/admin/transactions/${transactionId}/refund`, { reason });
+  return data.transaction;
 }
 
 export interface ImdbLookupResult {

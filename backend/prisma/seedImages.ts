@@ -3,7 +3,7 @@
 const SPECIAL_IMAGES: Record<string, string> = {
   ctaBg: "https://picsum.photos/seed/cv-cta/800/400",
   featuredHero: "https://picsum.photos/seed/cv-hero/800/450",
-  kantaraHero: "https://picsum.photos/seed/cv-kantara/800/450",
+  featuredBanner: "https://picsum.photos/seed/cv-banner/800/450",
 };
 
 export function img(name: string): string {

@@ -1,37 +1,114 @@
-const FOOTER_COLS = [
-  { title: "Home", links: ["Categories", "Trending", "Popular", "New Releases"] },
-  { title: "Movies", links: ["Genres", "Recently Added", "Recommended"] },
-  { title: "TV Series", links: ["Genres", "Seasons", "New Episodes"] },
-  { title: "Account", links: ["Wallet", "Favorites", "Watch History", "Premium"] },
-  { title: "Support", links: ["FAQ", "Contact", "Terms of Use", "Privacy Policy"] },
+import { Link, useLocation, useNavigate } from "react-router";
+import { Mail } from "lucide-react";
+
+type FooterLink =
+  | { label: string; to: string; kind?: "route" }
+  | { label: string; href: string; kind: "external" };
+
+const FOOTER_COLS: { title: string; links: FooterLink[] }[] = [
+  {
+    title: "Explore",
+    links: [
+      { label: "Home", to: "/" },
+      { label: "Leaderboard", to: "/leaderboard" },
+      { label: "Movies", to: "/movies" },
+      { label: "TV Series", to: "/series" },
+    ],
+  },
+  {
+    title: "Browse",
+    links: [
+      { label: "Action", to: "/movies?genre=Action" },
+      { label: "Sci-Fi", to: "/movies?genre=SciFi" },
+      { label: "Drama", to: "/movies?genre=Drama" },
+      { label: "Search Catalog", to: "/search" },
+    ],
+  },
+  {
+    title: "Account",
+    links: [
+      { label: "Wallet", to: "/wallet" },
+      { label: "Favorites", to: "/favorites" },
+      { label: "Watch History", to: "/history" },
+      { label: "Premium", to: "/subscription" },
+    ],
+  },
+  {
+    title: "Support",
+    links: [
+      { label: "FAQ", to: "/#faq" },
+      { label: "Profile & Security", to: "/profile" },
+      { label: "Contact Support", href: "mailto:support@cinevault.vn", kind: "external" },
+    ],
+  },
 ];
 
-/** Footer cong cong: logo, cot link, social, copyright. Tach tu PublicLayout. */
+/** Public footer with real internal navigation routes & support contact. */
 export default function Footer() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  function handleFaqClick(e: React.MouseEvent<HTMLAnchorElement>) {
+    e.preventDefault();
+    if (location.pathname === "/") {
+      document.getElementById("faq")?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    navigate("/#faq");
+  }
+
   return (
     <footer className="border-t border-border bg-card mt-16">
       <div className="max-w-7xl mx-auto px-4 md:px-8 py-12">
         <div className="grid grid-cols-2 md:grid-cols-5 gap-8 mb-8">
           <div className="col-span-2 md:col-span-1">
-            <p className="text-xl font-black mb-3">
+            <Link to="/" className="inline-block text-xl font-black mb-3">
               <span className="text-primary">Cine</span>
               <span className="text-foreground">Vault</span>
+            </Link>
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              Your next story starts here. Stream free titles, rent movies &amp; episodes, or go Premium.
             </p>
-            <p className="text-muted-foreground text-xs leading-relaxed">Your next story starts here.</p>
-            <div className="flex gap-3 mt-4">
-              {[{ icon: "F", label: "Facebook" }, { icon: "T", label: "Twitter" }, { icon: "I", label: "Instagram" }].map((s) => (
-                <button key={s.label} aria-label={s.label} className="w-8 h-8 rounded-full bg-muted border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-primary/50 transition-colors text-xs font-bold">
-                  {s.icon}
-                </button>
-              ))}
-            </div>
+            <a
+              href="mailto:support@cinevault.vn"
+              className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <Mail className="h-3.5 w-3.5 text-primary" />
+              support@cinevault.vn
+            </a>
           </div>
           {FOOTER_COLS.map((col) => (
             <div key={col.title}>
-              <p className="text-foreground font-semibold text-sm mb-3">{col.title}</p>
+              <p className="text-foreground font-semibold text-sm mb-3">
+                {col.title}
+              </p>
               <ul className="space-y-2">
-                {col.links.map((l) => (
-                  <li key={l}><a href="#" className="text-muted-foreground text-xs hover:text-foreground transition-colors">{l}</a></li>
+                {col.links.map((item) => (
+                  <li key={item.label}>
+                    {item.kind === "external" ? (
+                      <a
+                        href={item.href}
+                        className="text-muted-foreground text-xs hover:text-foreground transition-colors"
+                      >
+                        {item.label}
+                      </a>
+                    ) : item.to === "/#faq" ? (
+                      <a
+                        href="/#faq"
+                        onClick={handleFaqClick}
+                        className="text-muted-foreground text-xs hover:text-foreground transition-colors"
+                      >
+                        {item.label}
+                      </a>
+                    ) : (
+                      <Link
+                        to={item.to}
+                        className="text-muted-foreground text-xs hover:text-foreground transition-colors"
+                      >
+                        {item.label}
+                      </Link>
+                    )}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -39,10 +116,20 @@ export default function Footer() {
         </div>
         <div className="border-t border-border pt-6 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-muted-foreground">
           <span>{"\u00A9"} 2026 CineVault. All rights reserved.</span>
-          <div className="flex gap-4">
-            {["Terms of Use", "Privacy Policy", "Cookie Policy"].map((t) => (
-              <a key={t} href="#" className="hover:text-foreground transition-colors">{t}</a>
-            ))}
+          <div className="flex items-center gap-4">
+            <a
+              href="/#faq"
+              onClick={handleFaqClick}
+              className="hover:text-foreground transition-colors"
+            >
+              Help &amp; FAQ
+            </a>
+            <a
+              href="mailto:support@cinevault.vn"
+              className="hover:text-foreground transition-colors"
+            >
+              support@cinevault.vn
+            </a>
           </div>
         </div>
       </div>

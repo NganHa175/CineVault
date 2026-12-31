@@ -34,8 +34,8 @@ async function main() {
   server.requestTimeout = 0;
   server.headersTimeout = 0;
 
-  // Periodically reconcile stale PENDING ZaloPay top-up orders (recovers payments when user closed tab)
-  const reconcileTimer = setInterval(() => {
+  // Periodically reconcile stale PENDING ZaloPay top-up orders (recovers payments & expires unpaid >15m orders)
+  const runReconcile = () => {
     void ZaloPayService.reconcilePendingOrders()
       .then((stats) => {
         if (stats.credited > 0 || stats.failed > 0) {
@@ -50,7 +50,10 @@ async function main() {
           err instanceof Error ? err.message : err,
         );
       });
-  }, ZALOPAY_RECONCILE_INTERVAL_MS);
+  };
+  const initialReconcileTimer = setTimeout(runReconcile, 5_000);
+  initialReconcileTimer.unref();
+  const reconcileTimer = setInterval(runReconcile, ZALOPAY_RECONCILE_INTERVAL_MS);
   reconcileTimer.unref();
 }
 

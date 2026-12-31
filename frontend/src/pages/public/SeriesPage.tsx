@@ -9,6 +9,7 @@ import {
   SkeletonImage,
 } from "@/components/ui/Skeleton";
 import { resolveMediaUrl } from "@/lib/mediaUrl";
+import { formatGenreLabel } from "@/lib/format";
 import { getPublishedSeries } from "@/services/movieService";
 
 const SORT_OPTIONS = [
@@ -152,7 +153,7 @@ export default function SeriesPage() {
                             : "bg-muted text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        {g}
+                        {formatGenreLabel(g)}
                       </button>
                     ))}
               </div>
@@ -270,7 +271,7 @@ export default function SeriesPage() {
                           {s.title}
                         </p>
                         <p className="text-muted-foreground text-xs">
-                          {s.releaseYear} · {s.genres[0]}
+                          {s.releaseYear} · {s.genres[0] ? formatGenreLabel(s.genres[0]) : ""}
                         </p>
                       </div>
                     </Link>

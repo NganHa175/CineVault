@@ -20,7 +20,10 @@ import {
   loadGoogleIdentityScript,
   requestGoogleAccessToken,
 } from "@/lib/googleOAuth";
-import { getErrorMessage } from "@/services/apiClient";
+import {
+  extractAccountBannedError,
+  getErrorMessage,
+} from "@/services/apiClient";
 import { forgotPasswordApi, resetPasswordApi } from "@/services/authService";
 
 const DEMO_ACCOUNTS = [
@@ -94,6 +97,7 @@ export default function LoginPage() {
   const [resetNewPassword, setResetNewPassword] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
   const googleConfigured = isGoogleOAuthConfigured();
+  const showDemoAccounts = import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === "true";
 
   useEffect(() => {
     if (googleConfigured) {
@@ -121,6 +125,7 @@ export default function LoginPage() {
         replace: true,
       });
     } catch (err) {
+      if (extractAccountBannedError(err)) return;
       toast.error(getErrorMessage(err, "Failed to sign in"));
     } finally {
       setSubmitting(false);
@@ -137,6 +142,7 @@ export default function LoginPage() {
         replace: true,
       });
     } catch (err) {
+      if (extractAccountBannedError(err)) return;
       toast.error(getErrorMessage(err, "Google sign-in failed"));
     } finally {
       setGoogleLoading(false);
@@ -322,39 +328,41 @@ export default function LoginPage() {
         </p>
       </div>
 
-      {/* Compact Demo Accounts helper card */}
-      <div className="mt-4 rounded-2xl border border-border bg-card/70 p-4">
-        <div className="mb-2.5 flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
-            <Sparkles className="h-3.5 w-3.5 text-primary" />
-            Demo Accounts
-          </span>
-          <span className="text-[11px] text-muted-foreground">
-            Tap to auto-fill (pw: <code className="text-foreground">123456</code>)
-          </span>
+      {/* Compact Demo Accounts helper card (hidden by default; set VITE_SHOW_DEMO_ACCOUNTS=true to show) */}
+      {showDemoAccounts && (
+        <div className="mt-4 rounded-2xl border border-border bg-card/70 p-4">
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              Demo Accounts
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              Tap to auto-fill (pw: <code className="text-foreground">123456</code>)
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {DEMO_ACCOUNTS.map((demo) => {
+              const Icon = demo.icon;
+              return (
+                <button
+                  key={demo.email}
+                  type="button"
+                  onClick={() => fillDemoAccount(demo.email, demo.password)}
+                  className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-colors ${demo.accent}`}
+                >
+                  <span className="flex items-center gap-1 text-xs font-bold">
+                    <Icon className="h-3.5 w-3.5" />
+                    {demo.label}
+                  </span>
+                  <span className="mt-0.5 w-full truncate text-[10px] opacity-80">
+                    {demo.desc}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          {DEMO_ACCOUNTS.map((demo) => {
-            const Icon = demo.icon;
-            return (
-              <button
-                key={demo.email}
-                type="button"
-                onClick={() => fillDemoAccount(demo.email, demo.password)}
-                className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-colors ${demo.accent}`}
-              >
-                <span className="flex items-center gap-1 text-xs font-bold">
-                  <Icon className="h-3.5 w-3.5" />
-                  {demo.label}
-                </span>
-                <span className="mt-0.5 w-full truncate text-[10px] opacity-80">
-                  {demo.desc}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      )}
       {/* Forgot / Reset Password modal */}
       <Modal
         open={forgotOpen}

@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { Plus, Minus, MessageSquare } from "lucide-react";
+import { toast } from "sonner";
 import { HOME_FAQS } from "@/mocks/homeData";
+
+const SUPPORT_EMAIL = "support@cinevault.vn";
 
 export default function FAQSection() {
   const [open, setOpen] = useState<number | null>(null);
@@ -31,6 +34,14 @@ export default function FAQSection() {
     );
   }
 
+  function handleContactSupport() {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(SUPPORT_EMAIL).catch(() => undefined);
+    }
+    toast.info(`Contact CineVault Support at ${SUPPORT_EMAIL} (copied to clipboard)`);
+    window.location.href = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("CineVault Support Request")}`;
+  }
+
   return (
     <section className="py-12">
       <div className="flex items-end justify-between mb-8">
@@ -38,7 +49,11 @@ export default function FAQSection() {
           <h2 className="text-2xl md:text-3xl font-bold text-foreground">Frequently Asked Questions</h2>
           <p className="text-muted-foreground mt-1 text-sm">Have a question? We've got answers.</p>
         </div>
-        <button className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-white text-sm font-semibold hover:bg-red-700 transition-colors">
+        <button
+          type="button"
+          onClick={handleContactSupport}
+          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-white text-sm font-semibold hover:bg-red-700 transition-colors"
+        >
           <MessageSquare className="w-4 h-4" />
           Contact Support
         </button>

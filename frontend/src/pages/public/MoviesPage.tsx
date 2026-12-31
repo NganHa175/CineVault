@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import MovieCard from "@/features/movies/MovieCard";
 import UnlockModal from "@/features/movies/UnlockModal";
 import { MovieGridSkeleton, Skeleton } from "@/components/ui/Skeleton";
+import { formatGenreLabel } from "@/lib/format";
 import { getPublishedMovies } from "@/services/movieService";
 import type { Movie } from "@/types";
 
@@ -172,7 +173,7 @@ export default function MoviesPage() {
                             : "bg-muted text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        {g}
+                        {formatGenreLabel(g)}
                       </button>
                     ))}
               </div>

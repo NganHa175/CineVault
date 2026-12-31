@@ -140,9 +140,27 @@ const presetSchema = z.object({
   amount: z.number().int().min(1000, "Amount must be at least 1,000 VND"),
 });
 
-const userStatusSchema = z.object({
-  accountStatus: z.enum(["ACTIVE", "LOCKED"]),
-});
+const userStatusSchema = z
+  .object({
+    accountStatus: z.enum(["ACTIVE", "LOCKED"]),
+    reason: z
+      .string()
+      .trim()
+      .max(500, "Ban message must be at most 500 characters")
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.accountStatus === "LOCKED" &&
+      (!data.reason || data.reason.length < 2)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["reason"],
+        message: "A ban message is required when locking an account",
+      });
+    }
+  });
 
 const predictMovieSchema = z.object({
   title: z.string().trim().min(1, "Enter a movie title to predict"),
@@ -165,6 +183,14 @@ const adjustWalletSchema = z.object({
   direction: z.enum(["increase", "decrease"]),
   amount: z.number().int().min(1000, "Amount must be at least 1,000 VND"),
   reason: z.string().trim().min(2, "Reason is required").max(300),
+});
+
+const refundTransactionSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(2, "Refund reason is required")
+    .max(300, "Refund reason is too long"),
 });
 
 export const AdminController = {
@@ -926,16 +952,49 @@ export const AdminController = {
 
   async updateUserStatus(req: Request, res: Response) {
     const data = parse(userStatusSchema, req.body);
-    await AdminService.updateUserStatus(
+    const result = await AdminService.updateUserStatus(
       req.user!.userId,
       req.params.id as string,
       data.accountStatus,
+      data.reason,
     );
-    res.json({ message: "User status updated" });
+    res.json({
+      message:
+        data.accountStatus === "LOCKED"
+          ? "Account locked and user notified"
+          : "Account unlocked",
+      ...result,
+    });
   },
 
-  async listTransactions(_req: Request, res: Response) {
-    const result = await AdminService.listTransactions();
+  async listTransactions(req: Request, res: Response) {
+    const rawPage = Number(req.query.page);
+    const rawLimit = Number(req.query.limit);
+    const page =
+      Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(200, Math.trunc(rawLimit))
+        : 50;
+    const type =
+      typeof req.query.type === "string" && req.query.type.trim()
+        ? req.query.type.trim()
+        : undefined;
+    const status =
+      typeof req.query.status === "string" && req.query.status.trim()
+        ? req.query.status.trim()
+        : undefined;
+    const q =
+      typeof req.query.q === "string" && req.query.q.trim()
+        ? req.query.q.trim()
+        : undefined;
+    const result = await AdminService.listTransactions({
+      page,
+      limit,
+      type,
+      status,
+      q,
+    });
     res.json(result);
   },
 
@@ -946,5 +1005,15 @@ export const AdminController = {
       data,
     );
     res.status(201).json({ message: "Wallet adjusted", transaction });
+  },
+
+  async refundTransaction(req: Request, res: Response) {
+    const data = parse(refundTransactionSchema, req.body);
+    const transaction = await AdminService.refundTransaction(
+      req.user!.userId,
+      req.params.id as string,
+      data.reason,
+    );
+    res.status(201).json({ message: "Transaction refunded", transaction });
   },
 };

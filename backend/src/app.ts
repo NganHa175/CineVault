@@ -8,27 +8,24 @@ import { prisma } from "./config/prisma";
 import { errorHandler } from "./middlewares/errorHandler";
 import { IMAGES_DIR, VIDEOS_DIR } from "./middlewares/upload";
 import { apiRouter } from "./routes";
+import {
+  getCachedUserActive,
+  setCachedUserActive,
+} from "./services/SessionEventService";
 import { getMimeTypeForFilename, StorageService } from "./services/StorageService";
 import { verifyAccessToken, verifyMediaTokenPayload } from "./utils/jwt";
 
-const USER_ACTIVE_CACHE_TTL_MS = 15_000;
-const userActiveCache = new Map<string, { active: boolean; cachedAt: number }>();
-
 async function isUserActiveCached(userId: string): Promise<boolean> {
-  const cached = userActiveCache.get(userId);
-  const now = Date.now();
-  if (cached && now - cached.cachedAt < USER_ACTIVE_CACHE_TTL_MS) {
-    return cached.active;
+  const cached = getCachedUserActive(userId);
+  if (cached !== undefined) {
+    return cached;
   }
   const dbUser = await prisma.user.findUnique({
     where: { id: userId },
     select: { accountStatus: true },
   });
   const active = dbUser?.accountStatus === "ACTIVE";
-  if (userActiveCache.size > 5000) {
-    userActiveCache.clear();
-  }
-  userActiveCache.set(userId, { active, cachedAt: now });
+  setCachedUserActive(userId, active);
   return active;
 }
 

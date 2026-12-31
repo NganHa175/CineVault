@@ -62,5 +62,6 @@ router.patch("/users/:id/status", AdminController.updateUserStatus);
 
 router.get("/transactions", AdminController.listTransactions);
 router.post("/transactions/adjust", AdminController.adjustWallet);
+router.post("/transactions/:id/refund", AdminController.refundTransaction);
 
 export default router;

@@ -101,7 +101,18 @@ async function seedUsers() {
     { id: "u1", name: "Minh Tran", email: "user@gmail.com", passwordHash, role: "USER", accountStatus: "ACTIVE", walletBalance: 52000, createdAt: d("2025-01-15T10:00:00Z") },
     { id: "u2", name: "Linh Nguyen", email: "premium@gmail.com", passwordHash, role: "USER", accountStatus: "ACTIVE", walletBalance: 120000, createdAt: d("2025-03-20T10:00:00Z") },
     { id: "u3", name: "Admin CineVault", email: "admin@cinevault.vn", passwordHash, role: "ADMIN", accountStatus: "ACTIVE", walletBalance: 500000, createdAt: d("2024-12-01T10:00:00Z") },
-    { id: "u4", name: "Hung Le", email: "locked@gmail.com", passwordHash, role: "USER", accountStatus: "LOCKED", walletBalance: 5000, createdAt: d("2025-06-10T10:00:00Z") },
+    {
+      id: "u4",
+      name: "Hung Le",
+      email: "locked@gmail.com",
+      passwordHash,
+      role: "USER",
+      accountStatus: "LOCKED",
+      banReason: "Violation of Terms of Service — suspicious account activity",
+      bannedAt: d("2026-09-06T09:00:00Z"),
+      walletBalance: 5000,
+      createdAt: d("2025-06-10T10:00:00Z"),
+    },
   ];
 
   await prisma.user.createMany({ data: users });
@@ -246,11 +257,11 @@ async function seedActivity(movieIds: Set<string>, episodeIds: Set<string>, seri
   await prisma.walletTransaction.createMany({
     data: [
       { id: "tx1", userId: "u1", type: "TOP_UP", status: "COMPLETED", amount: 50000, balanceBefore: 2000, balanceAfter: 52000, createdAt: d("2026-09-10T14:30:00Z") },
-      { id: "tx2", userId: "u1", type: "MOVIE_UNLOCK", status: "COMPLETED", amount: -3000, balanceBefore: 55000, balanceAfter: 52000, movieId: "m3", contentTitle: "The Dark Knight", durationHours: 48, createdAt: d("2026-09-11T09:15:00Z") },
-      { id: "tx3", userId: "u1", type: "EPISODE_UNLOCK", status: "COMPLETED", amount: -3000, balanceBefore: 52000, balanceAfter: 49000, episodeId: "ep4", contentTitle: "MADMAX (Stranger Things S2E1)", durationHours: 24, createdAt: d("2026-09-11T20:00:00Z") },
+      { id: "tx2", userId: "u1", type: "MOVIE_UNLOCK", status: "COMPLETED", amount: -3000, balanceBefore: 55000, balanceAfter: 52000, movieId: "m3", contentTitle: "Vigil of Iron", durationHours: 48, createdAt: d("2026-09-11T09:15:00Z") },
+      { id: "tx3", userId: "u1", type: "EPISODE_UNLOCK", status: "COMPLETED", amount: -3000, balanceBefore: 52000, balanceAfter: 49000, episodeId: "ep4", contentTitle: "ARCADE ZERO (Signal from Pinewood S2E1)", durationHours: 24, createdAt: d("2026-09-11T20:00:00Z") },
       { id: "tx4", userId: "u2", type: "TOP_UP", status: "COMPLETED", amount: 100000, balanceBefore: 20000, balanceAfter: 120000, createdAt: d("2026-08-28T11:00:00Z") },
       { id: "tx5", userId: "u2", type: "SUBSCRIPTION_PAYMENT", status: "COMPLETED", amount: -99000, balanceBefore: 120000, balanceAfter: 21000, subscriptionId: "ps1", createdAt: d("2026-08-31T10:00:00Z") },
-      { id: "tx6", userId: "u1", type: "MOVIE_UNLOCK", status: "FAILED", amount: -7000, balanceBefore: 3000, balanceAfter: 3000, movieId: "m17", contentTitle: "Avatar: The Way of Water", durationHours: 72, createdAt: d("2026-09-12T08:30:00Z") },
+      { id: "tx6", userId: "u1", type: "MOVIE_UNLOCK", status: "FAILED", amount: -7000, balanceBefore: 3000, balanceAfter: 3000, movieId: "m17", contentTitle: "Tides of Aurelia", durationHours: 72, createdAt: d("2026-09-12T08:30:00Z") },
       { id: "tx7", userId: "u4", type: "ADMIN_ADJUSTMENT", status: "COMPLETED", amount: 5000, balanceBefore: 0, balanceAfter: 5000, reason: "Compensation for service disruption", adminId: "u3", createdAt: d("2026-09-05T15:00:00Z") },
       { id: "tx8", userId: "u1", type: "TOP_UP", status: "COMPLETED", amount: 20000, balanceBefore: 0, balanceAfter: 20000, createdAt: d("2026-09-01T12:00:00Z") },
     ],

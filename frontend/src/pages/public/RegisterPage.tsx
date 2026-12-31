@@ -16,7 +16,10 @@ import {
   loadGoogleIdentityScript,
   requestGoogleAccessToken,
 } from "@/lib/googleOAuth";
-import { getErrorMessage } from "@/services/apiClient";
+import {
+  extractAccountBannedError,
+  getErrorMessage,
+} from "@/services/apiClient";
 import { GoogleLogo } from "./LoginPage";
 
 export default function RegisterPage() {
@@ -94,6 +97,7 @@ export default function RegisterPage() {
       toast.success(`Signed in with Gmail as ${user.email}`);
       navigate("/", { replace: true });
     } catch (err) {
+      if (extractAccountBannedError(err)) return;
       toast.error(getErrorMessage(err, "Google sign-up failed"));
     } finally {
       setGoogleLoading(false);

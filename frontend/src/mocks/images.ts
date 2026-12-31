@@ -58,7 +58,7 @@ export const ms86 = poster("ms86"); export const ms87 = poster("ms87");
 export const ms88 = poster("ms88"); export const ms89 = poster("ms89");
 
 // ── Movie Detail (hero backdrop, cast photos) ────────────────────────────────
-export const kantaraHero = `https://picsum.photos/seed/cv-kantara/800/450`;
+export const featuredBanner = `https://picsum.photos/seed/cv-banner/800/450`;
 export const cast0 = `https://picsum.photos/seed/cv-cast0/300/300`;
 export const cast1 = `https://picsum.photos/seed/cv-cast1/300/300`;
 export const cast2 = `https://picsum.photos/seed/cv-cast2/300/300`;

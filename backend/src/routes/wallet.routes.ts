@@ -15,6 +15,7 @@ if (env.ALLOW_DEMO_TOPUP) {
 // ZaloPay Payment Gateway v2
 router.post("/zalopay/create", requireAuth, WalletController.createZaloPayOrder);
 router.post("/zalopay/query", requireAuth, WalletController.queryZaloPayOrder);
+router.post("/zalopay/cancel", requireAuth, WalletController.cancelZaloPayOrder);
 router.post("/zalopay/callback", WalletController.zaloPayCallback);
 
 export default router;

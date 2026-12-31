@@ -57,10 +57,22 @@ export const WalletController = {
 
   // POST /api/wallet/zalopay/query
   async queryZaloPayOrder(req: Request, res: Response) {
+    const { appTransId, cancelIfUnpaid } = parse(zaloPayQuerySchema, req.body);
+    const result = await ZaloPayService.queryOrderStatus(
+      req.user!.userId,
+      appTransId,
+      { cancelIfUnpaid },
+    );
+    res.json(result);
+  },
+
+  // POST /api/wallet/zalopay/cancel (verifies with ZaloPay first; credits if paid, marks FAILED if unpaid)
+  async cancelZaloPayOrder(req: Request, res: Response) {
     const { appTransId } = parse(zaloPayQuerySchema, req.body);
     const result = await ZaloPayService.queryOrderStatus(
       req.user!.userId,
       appTransId,
+      { cancelIfUnpaid: true },
     );
     res.json(result);
   },

@@ -32,6 +32,8 @@ export interface UserDTO {
   avatar?: string | undefined;
   role: UserRole;
   accountStatus: "ACTIVE" | "LOCKED";
+  banReason?: string | null | undefined;
+  bannedAt?: string | null | undefined;
   walletBalance: number;
   premium: PremiumInfo;
   createdAt: string;
@@ -66,6 +68,8 @@ export function toUserDTO(u: DbUser, premium: PremiumInfo): UserDTO {
     avatar: normalizeMediaUrl(u.avatarUrl),
     role: u.role,
     accountStatus: u.accountStatus,
+    banReason: u.banReason ?? null,
+    bannedAt: u.bannedAt ? u.bannedAt.toISOString() : null,
     walletBalance: u.walletBalance,
     premium,
     createdAt: u.createdAt.toISOString(),
@@ -272,7 +276,7 @@ export const AuthService = {
     clearFailedLogins(emailKey);
 
     if (user.accountStatus === "LOCKED") {
-      throw accountLocked();
+      throw accountLocked(user.banReason);
     }
 
     const premium = await buildPremiumInfo(user.id);
@@ -309,7 +313,7 @@ export const AuthService = {
           );
         }
         if (existingByEmail.accountStatus === "LOCKED") {
-          throw accountLocked();
+          throw accountLocked(existingByEmail.banReason);
         }
         user = await prisma.user.update({
           where: { id: existingByEmail.id },
@@ -356,7 +360,7 @@ export const AuthService = {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw notFound("User not found");
     if (user.accountStatus === "LOCKED") {
-      throw accountLocked();
+      throw accountLocked(user.banReason);
     }
     const premium = await buildPremiumInfo(user.id);
     return toUserDTO(user, premium);
@@ -369,7 +373,7 @@ export const AuthService = {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
     if (!existing) throw notFound("User not found");
     if (existing.accountStatus === "LOCKED") {
-      throw accountLocked();
+      throw accountLocked(existing.banReason);
     }
 
     const updated = await prisma.user.update({
@@ -391,7 +395,7 @@ export const AuthService = {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw notFound("User not found");
     if (user.accountStatus === "LOCKED") {
-      throw accountLocked();
+      throw accountLocked(user.banReason);
     }
     if (!user.passwordHash) {
       throw badRequest(
@@ -449,7 +453,7 @@ export const AuthService = {
       throw badRequest("Invalid or expired password reset token");
     }
     if (user.accountStatus === "LOCKED") {
-      throw accountLocked();
+      throw accountLocked(user.banReason);
     }
 
     // Single-use guarantee: once password changes, fingerprint mismatches immediately

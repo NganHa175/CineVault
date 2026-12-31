@@ -34,6 +34,7 @@ import type { WalletTransaction } from "@/types";
 
 const TOP_UP_AMOUNTS = [20000, 50000, 100000, 200000, 500000];
 const PENDING_ZALOPAY_STORAGE_KEY = "cinevault_pending_zalopay_trans_id";
+const ZALOPAY_ORDER_EXPIRE_MS = 15 * 60 * 1000;
 
 const TYPE_LABELS: Record<string, string> = {
   TOP_UP: "Top Up",
@@ -73,7 +74,11 @@ export default function WalletPage() {
   const verifyRef = useRef<
     | ((
         appTransId: string,
-        options?: { showBanner?: boolean; allowAutoPoll?: boolean },
+        options?: {
+          showBanner?: boolean;
+          allowAutoPoll?: boolean;
+          cancelIfUnpaid?: boolean;
+        },
       ) => Promise<void>)
     | null
   >(null);
@@ -106,21 +111,31 @@ export default function WalletPage() {
   const verifyZaloPayOrder = useCallback(
     async (
       appTransId: string,
-      options: { showBanner?: boolean; allowAutoPoll?: boolean } = {},
+      options: {
+        showBanner?: boolean;
+        allowAutoPoll?: boolean;
+        cancelIfUnpaid?: boolean;
+      } = {},
     ) => {
-      const { showBanner = true, allowAutoPoll = false } = options;
+      const {
+        showBanner = true,
+        allowAutoPoll = false,
+        cancelIfUnpaid = false,
+      } = options;
       clearPollTimer();
       setVerifyingId(appTransId);
       if (showBanner) {
         setBanner({
           status: "CHECKING",
           appTransId,
-          message: "Verifying payment status with ZaloPay...",
+          message: cancelIfUnpaid
+            ? "Checking payment status before cancelling..."
+            : "Verifying payment status with ZaloPay...",
         });
       }
 
       try {
-        const res = await queryZaloPayOrderApi(appTransId);
+        const res = await queryZaloPayOrderApi(appTransId, { cancelIfUnpaid });
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });
 
         if (res.status === "COMPLETED") {
@@ -200,12 +215,20 @@ export default function WalletPage() {
 
     const paramTransId =
       searchParams.get("zalopay_trans_id") ?? searchParams.get("apptransid");
+    const redirectStatus = searchParams.get("status");
     const storedTransId = sessionStorage.getItem(PENDING_ZALOPAY_STORAGE_KEY);
     const transIdToVerify = paramTransId || storedTransId;
 
     if (!transIdToVerify) return;
     hasAutoCheckedRef.current = true;
     pollAttemptsRef.current = 0;
+
+    // ZaloPay redirect status: "1" = success; negative/other non-empty status = cancelled/failed
+    const returnedCancelled =
+      Boolean(paramTransId) &&
+      redirectStatus !== null &&
+      redirectStatus.trim() !== "" &&
+      redirectStatus.trim() !== "1";
 
     // Clean ZaloPay redirect params from URL
     if (paramTransId) {
@@ -227,11 +250,36 @@ export default function WalletPage() {
     const timer = window.setTimeout(() => {
       void verifyZaloPayOrder(transIdToVerify, {
         showBanner: true,
-        allowAutoPoll: true,
+        allowAutoPoll: !returnedCancelled,
+        cancelIfUnpaid: returnedCancelled,
       });
     }, 0);
     return () => window.clearTimeout(timer);
   }, [isAuthenticated, searchParams, setSearchParams, verifyZaloPayOrder]);
+
+  // Automatically re-check Wallet right when the oldest PENDING ZaloPay order reaches the 15-minute expiry mark
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const pendingZaloPay = transactions.filter(
+      (tx) =>
+        tx.status === "PENDING" &&
+        tx.paymentProvider === "ZALOPAY" &&
+        Boolean(tx.externalOrderId),
+    );
+    if (pendingZaloPay.length === 0) return;
+
+    const now = Date.now();
+    const nextExpiryAt = Math.min(
+      ...pendingZaloPay.map(
+        (tx) => new Date(tx.createdAt).getTime() + ZALOPAY_ORDER_EXPIRE_MS,
+      ),
+    );
+    const delayMs = Math.max(2_000, nextExpiryAt - now + 1_000);
+    const timer = window.setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, queryClient, transactions]);
 
   async function handleAddFunds() {
     const amt = selectedAmount ?? (customAmount ? Number(customAmount) : 0);
@@ -418,6 +466,8 @@ export default function WalletPage() {
                   >
                     {tx.status === "PENDING" ? (
                       <Clock className="w-4 h-4 text-amber-400" />
+                    ) : tx.status === "FAILED" ? (
+                      <XCircle className="w-4 h-4 text-red-400" />
                     ) : isCredit ? (
                       <ArrowDownLeft className="w-4 h-4 text-emerald-400" />
                     ) : (
@@ -464,27 +514,45 @@ export default function WalletPage() {
                     </p>
                     <div className="flex items-center gap-2">
                       {isPendingZaloPay && (
-                        <button
-                          type="button"
-                          disabled={verifyingId === tx.externalOrderId}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void verifyZaloPayOrder(tx.externalOrderId!, {
-                              showBanner: true,
-                              allowAutoPoll: false,
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3 w-3 ${
-                              verifyingId === tx.externalOrderId
-                                ? "animate-spin"
-                                : ""
-                            }`}
-                          />
-                          Verify
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={verifyingId === tx.externalOrderId}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void verifyZaloPayOrder(tx.externalOrderId!, {
+                                showBanner: true,
+                                allowAutoPoll: false,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${
+                                verifyingId === tx.externalOrderId
+                                  ? "animate-spin"
+                                  : ""
+                              }`}
+                            />
+                            Verify
+                          </button>
+                          <button
+                            type="button"
+                            disabled={verifyingId === tx.externalOrderId}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void verifyZaloPayOrder(tx.externalOrderId!, {
+                                showBanner: true,
+                                allowAutoPoll: false,
+                                cancelIfUnpaid: true,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                          >
+                            <XCircle className="h-3 w-3" />
+                            Cancel
+                          </button>
+                        </>
                       )}
                       <span
                         className={`text-[11px] font-semibold ${
@@ -699,7 +767,7 @@ export default function WalletPage() {
             {detailTx.status === "PENDING" &&
               detailTx.paymentProvider === "ZALOPAY" &&
               detailTx.externalOrderId && (
-                <div className="pt-3 border-t border-border">
+                <div className="pt-3 border-t border-border flex gap-2">
                   <Button
                     fullWidth
                     size="sm"
@@ -712,7 +780,23 @@ export default function WalletPage() {
                       setDetailTx(null);
                     }}
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> Verify Payment Status
+                    <RefreshCw className="h-3.5 w-3.5" /> Verify Status
+                  </Button>
+                  <Button
+                    fullWidth
+                    size="sm"
+                    variant="danger"
+                    disabled={verifyingId === detailTx.externalOrderId}
+                    onClick={async () => {
+                      await verifyZaloPayOrder(detailTx.externalOrderId!, {
+                        showBanner: true,
+                        allowAutoPoll: false,
+                        cancelIfUnpaid: true,
+                      });
+                      setDetailTx(null);
+                    }}
+                  >
+                    <XCircle className="h-3.5 w-3.5" /> Cancel Order
                   </Button>
                 </div>
               )}

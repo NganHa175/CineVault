@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type {
@@ -7,13 +13,19 @@ import type {
   PublicationStatus,
   User,
 } from "@/types";
+import { AccountBannedModal } from "@/components/ui/AccountBannedModal";
 import { AuthContext } from "@/hooks/useAuth";
 import {
+  API_BASE_URL,
   SESSION_ENDED_EVENT,
+  buildAccountBannedNotice,
   clearAuthToken,
+  extractAccountBannedError,
   getAuthToken,
   isSessionEndedError,
   setAuthToken,
+  type AccountBannedNotice,
+  type SessionEndedDetail,
 } from "@/services/apiClient";
 import {
   getMeApi,
@@ -34,6 +46,41 @@ const EMPTY_ACCESSES: ContentAccess[] = [];
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [token, setTokenState] = useState<string | null>(() => getAuthToken());
+  const [banNotice, setBanNotice] = useState<AccountBannedNotice | null>(null);
+  const tokenRef = useRef<string | null>(token);
+
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
+
+  const handleForcedLogout = useCallback(
+    (detail: SessionEndedDetail) => {
+      const hadActiveSession = Boolean(getAuthToken() || tokenRef.current);
+      clearAuthToken();
+      tokenRef.current = null;
+      setTokenState(null);
+      queryClient.clear();
+
+      if (detail.code === "ACCOUNT_LOCKED") {
+        setBanNotice(
+          buildAccountBannedNotice({
+            message: detail.message,
+            banReason: detail.banReason,
+            contactEmail: detail.contactEmail,
+            forcedLogout: true,
+          }),
+        );
+        return;
+      }
+
+      if (hadActiveSession) {
+        toast.error(
+          detail.message ?? "Your session has ended. Please sign in again.",
+        );
+      }
+    },
+    [queryClient],
+  );
 
   const sessionQuery = useQuery<SessionData | null>({
     queryKey: ["auth", "session", token],
@@ -49,8 +96,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Only sign out when the server rejects the session (401 / locked account).
         // Network blips, timeouts or 5xx keep the token so the user is not logged out by accident.
         if (isSessionEndedError(err)) {
+          const banned = extractAccountBannedError(err, true);
           clearAuthToken();
+          tokenRef.current = null;
           setTokenState(null);
+          if (banned) {
+            setBanNotice(banned);
+          }
           return null;
         }
         throw err;
@@ -61,16 +113,133 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Interceptor in apiClient fires this when any request reports an ended session
   useEffect(() => {
     function handleSessionEnded(event: Event) {
-      const message = (event as CustomEvent<{ message?: string }>).detail
-        ?.message;
-      setTokenState(null);
-      queryClient.removeQueries({ queryKey: ["auth"] });
-      toast.error(message ?? "Your session has ended. Please sign in again.");
+      const detail =
+        (event as CustomEvent<SessionEndedDetail>).detail ?? {};
+      handleForcedLogout(detail);
     }
     window.addEventListener(SESSION_ENDED_EVENT, handleSessionEnded);
     return () =>
       window.removeEventListener(SESSION_ENDED_EVENT, handleSessionEnded);
+  }, [handleForcedLogout]);
+
+  // Sync logout across browser tabs when cinevault_token is removed in another tab
+  useEffect(() => {
+    function handleStorage(event: StorageEvent) {
+      if (event.key === "cinevault_token" && !event.newValue && tokenRef.current) {
+        tokenRef.current = null;
+        setTokenState(null);
+        queryClient.clear();
+      }
+    }
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
   }, [queryClient]);
+
+  // Real-time SSE listener: immediately force-logout if an admin bans this account mid-session
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    let reconnectTimer: number | null = null;
+    let active = true;
+
+    async function connect() {
+      if (!active) return;
+      try {
+        const res = await fetch(`${API_BASE_URL}/auth/session-events`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "text/event-stream",
+          },
+          signal: controller.signal,
+          cache: "no-store",
+        });
+
+        if (res.status === 403 || res.status === 401) {
+          const body = (await res.json().catch(() => null)) as
+            | SessionEndedDetail
+            | null;
+          if (!active) return;
+          if (res.status === 403 && body?.code === "ACCOUNT_LOCKED") {
+            handleForcedLogout({
+              code: "ACCOUNT_LOCKED",
+              message: body.message,
+              banReason: body.banReason,
+              contactEmail: body.contactEmail,
+            });
+          } else if (res.status === 401) {
+            handleForcedLogout({
+              code: "UNAUTHORIZED",
+              message: body?.message,
+            });
+          }
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          throw new Error(`Session event stream failed (${res.status})`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (active) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
+            /\r\n/g,
+            "\n",
+          );
+          let sepIdx = buffer.indexOf("\n\n");
+          while (sepIdx !== -1) {
+            const rawEvent = buffer.slice(0, sepIdx);
+            buffer = buffer.slice(sepIdx + 2);
+
+            let eventType = "message";
+            const dataLines: string[] = [];
+            for (const line of rawEvent.split("\n")) {
+              if (line.startsWith("event:")) {
+                eventType = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+
+            if (eventType === "force_logout") {
+              let payload: SessionEndedDetail = { code: "ACCOUNT_LOCKED" };
+              if (dataLines.length > 0) {
+                try {
+                  payload = JSON.parse(dataLines.join("\n")) as SessionEndedDetail;
+                } catch {
+                  payload = { code: "ACCOUNT_LOCKED" };
+                }
+              }
+              handleForcedLogout(payload);
+              return;
+            }
+            sepIdx = buffer.indexOf("\n\n");
+          }
+        }
+      } catch {
+        if (controller.signal.aborted || !active) return;
+      }
+
+      if (active && !controller.signal.aborted && getAuthToken() === token) {
+        reconnectTimer = window.setTimeout(() => {
+          void connect();
+        }, 4000);
+      }
+    }
+
+    void connect();
+
+    return () => {
+      active = false;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      controller.abort();
+    };
+  }, [token, handleForcedLogout]);
 
   const currentUser = token ? (sessionQuery.data?.user ?? null) : null;
   const contentAccess = token
@@ -87,7 +256,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applyAuthenticatedSession = useCallback(
     async (accessToken: string, user: User) => {
+      setBanNotice(null);
       setAuthToken(accessToken);
+      tokenRef.current = accessToken;
       const accesses = await getAccessList(user.id).catch(() => []);
       queryClient.setQueryData<SessionData>(
         ["auth", "session", accessToken],
@@ -103,9 +274,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string): Promise<User> => {
-      const res = await loginApi(email, password);
-      await applyAuthenticatedSession(res.accessToken, res.user);
-      return res.user;
+      try {
+        const res = await loginApi(email, password);
+        await applyAuthenticatedSession(res.accessToken, res.user);
+        return res.user;
+      } catch (err) {
+        const banned = extractAccountBannedError(err, false);
+        if (banned) {
+          setBanNotice(banned);
+        }
+        throw err;
+      }
     },
     [applyAuthenticatedSession],
   );
@@ -124,15 +303,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       credential?: string;
       accessToken?: string;
     }): Promise<User> => {
-      const res = await googleLoginApi(input);
-      await applyAuthenticatedSession(res.accessToken, res.user);
-      return res.user;
+      try {
+        const res = await googleLoginApi(input);
+        await applyAuthenticatedSession(res.accessToken, res.user);
+        return res.user;
+      } catch (err) {
+        const banned = extractAccountBannedError(err, false);
+        if (banned) {
+          setBanNotice(banned);
+        }
+        throw err;
+      }
     },
     [applyAuthenticatedSession],
   );
 
   const logout = useCallback(() => {
     clearAuthToken();
+    tokenRef.current = null;
     setTokenState(null);
     queryClient.clear();
   }, [queryClient]);
@@ -261,6 +449,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      <AccountBannedModal
+        notice={banNotice}
+        onClose={() => setBanNotice(null)}
+      />
     </AuthContext.Provider>
   );
 }

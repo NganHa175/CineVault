@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { EmptyState, Skeleton, SkeletonImage } from "@/components/ui/Skeleton";
-import { formatVND } from "@/lib/format";
+import { formatGenreLabel, formatVND } from "@/lib/format";
 import { resolveMediaUrl } from "@/lib/mediaUrl";
 import {
   getMovieLeaderboard,
@@ -146,7 +146,7 @@ function PodiumCard({ item }: { item: LeaderboardItem }) {
             {movie.title}
           </h2>
           <p className="text-xs text-white/75">
-            {movie.releaseYear} · {movie.genres.slice(0, 2).join(", ")}
+            {movie.releaseYear} · {movie.genres.slice(0, 2).map(formatGenreLabel).join(", ")}
           </p>
         </div>
       </div>
@@ -301,7 +301,7 @@ export default function LeaderboardPage() {
                           )}
                         </div>
                         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                          {movie.releaseYear} · {movie.genres.slice(0, 3).join(", ")} ·{" "}
+                          {movie.releaseYear} · {movie.genres.slice(0, 3).map(formatGenreLabel).join(", ")} ·{" "}
                           {movie.director}
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground sm:hidden">

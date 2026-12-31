@@ -356,6 +356,7 @@ export const CollectionService = {
       throw notFound("History item not found");
     }
     await prisma.watchHistory.delete({ where: { id } });
+    invalidateUserRecommendationCache(userId);
   },
 
   async clearHistory(userId: string): Promise<void> {

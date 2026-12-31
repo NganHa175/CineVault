@@ -17,6 +17,7 @@ import { Select } from "@/components/ui/Select";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Skeleton, TableRowsSkeleton } from "@/components/ui/Skeleton";
+import { formatGenreLabel } from "@/lib/format";
 import { getErrorMessage } from "@/services/apiClient";
 import {
   getContentOverview,
@@ -287,7 +288,7 @@ export default function AdminContentPage() {
                     {item.type}
                   </td>
                   <td className="px-4 py-3 text-muted-foreground text-xs">
-                    {item.genres.slice(0, 2).join(", ")}
+                    {item.genres.slice(0, 2).map(formatGenreLabel).join(", ")}
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
                     {item.releaseYear}

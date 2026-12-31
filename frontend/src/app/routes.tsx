@@ -1,37 +1,76 @@
+/* eslint-disable react-refresh/only-export-components */
+import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { createBrowserRouter, Navigate } from "react-router";
 import PublicLayout from "@/layouts/PublicLayout";
 import { RequireAuth } from "@/components/routing/RequireAuth";
 import { RequireAdmin } from "@/components/routing/RequireAdmin";
+import {
+  AdminDashboardSkeleton,
+  AdminEditorSkeleton,
+  AuthPageSkeleton,
+  DetailPageSkeleton,
+  MovieGridSkeleton,
+  WatchPageSkeleton,
+} from "@/components/ui/Skeleton";
 
-// Public
+// Keep HomePage eager for fastest initial landing-page load
 import HomePage from "@/pages/public/HomePage";
-import MoviesPage from "@/pages/public/MoviesPage";
-import SeriesPage from "@/pages/public/SeriesPage";
-import LeaderboardPage from "@/pages/public/LeaderboardPage";
-import SearchPage from "@/pages/public/SearchPage";
-import MovieDetailPage from "@/pages/public/MovieDetailPage";
-import SeriesDetailPage from "@/pages/public/SeriesDetailPage";
-import LoginPage from "@/pages/public/LoginPage";
-import RegisterPage from "@/pages/public/RegisterPage";
-import NotFoundPage from "@/pages/public/NotFoundPage";
 
-// User (authenticated)
-import WatchPage from "@/pages/user/WatchPage";
-import WalletPage from "@/pages/user/WalletPage";
-import SubscriptionPage from "@/pages/user/SubscriptionPage";
-import FavoritesPage from "@/pages/user/FavoritesPage";
-import HistoryPage from "@/pages/user/HistoryPage";
-import ProfilePage from "@/pages/user/ProfilePage";
+// Route-level code splitting for public, user, and heavy admin pages (recharts, editors, uploaders)
+const MoviesPage = lazy(() => import("@/pages/public/MoviesPage"));
+const SeriesPage = lazy(() => import("@/pages/public/SeriesPage"));
+const LeaderboardPage = lazy(() => import("@/pages/public/LeaderboardPage"));
+const SearchPage = lazy(() => import("@/pages/public/SearchPage"));
+const MovieDetailPage = lazy(() => import("@/pages/public/MovieDetailPage"));
+const SeriesDetailPage = lazy(() => import("@/pages/public/SeriesDetailPage"));
+const LoginPage = lazy(() => import("@/pages/public/LoginPage"));
+const RegisterPage = lazy(() => import("@/pages/public/RegisterPage"));
+const NotFoundPage = lazy(() => import("@/pages/public/NotFoundPage"));
 
-// Admin
-import AdminDashboardPage from "@/pages/admin/AdminDashboardPage";
-import AdminContentPage from "@/pages/admin/AdminContentPage";
-import AdminMovieEditorPage from "@/pages/admin/AdminMovieEditorPage";
-import AdminMovieUploadPage from "@/pages/admin/AdminMovieUploadPage";
-import AdminSeasonEditorPage from "@/pages/admin/AdminSeasonEditorPage";
-import AdminPricingPage from "@/pages/admin/AdminPricingPage";
-import AdminUsersPage from "@/pages/admin/AdminUsersPage";
-import AdminTransactionsPage from "@/pages/admin/AdminTransactionsPage";
+const WatchPage = lazy(() => import("@/pages/user/WatchPage"));
+const WalletPage = lazy(() => import("@/pages/user/WalletPage"));
+const SubscriptionPage = lazy(() => import("@/pages/user/SubscriptionPage"));
+const FavoritesPage = lazy(() => import("@/pages/user/FavoritesPage"));
+const HistoryPage = lazy(() => import("@/pages/user/HistoryPage"));
+const ProfilePage = lazy(() => import("@/pages/user/ProfilePage"));
+
+const AdminDashboardPage = lazy(
+  () => import("@/pages/admin/AdminDashboardPage"),
+);
+const AdminContentPage = lazy(() => import("@/pages/admin/AdminContentPage"));
+const AdminMovieEditorPage = lazy(
+  () => import("@/pages/admin/AdminMovieEditorPage"),
+);
+const AdminMovieUploadPage = lazy(
+  () => import("@/pages/admin/AdminMovieUploadPage"),
+);
+const AdminSeasonEditorPage = lazy(
+  () => import("@/pages/admin/AdminSeasonEditorPage"),
+);
+const AdminPricingPage = lazy(() => import("@/pages/admin/AdminPricingPage"));
+const AdminUsersPage = lazy(() => import("@/pages/admin/AdminUsersPage"));
+const AdminTransactionsPage = lazy(
+  () => import("@/pages/admin/AdminTransactionsPage"),
+);
+
+function CatalogFallback() {
+  return (
+    <div className="max-w-7xl mx-auto px-4 md:px-8 py-10">
+      <MovieGridSkeleton count={10} />
+    </div>
+  );
+}
+
+function lazyElement(
+  Component: ComponentType,
+  fallback: ReactNode = <CatalogFallback />,
+) {
+  return (
+    <Suspense fallback={fallback}>
+      <Component />
+    </Suspense>
+  );
+}
 
 export const router = createBrowserRouter([
   {
@@ -39,44 +78,74 @@ export const router = createBrowserRouter([
     Component: PublicLayout,
     children: [
       { index: true, Component: HomePage },
-      { path: "movies", Component: MoviesPage },
-      { path: "series", Component: SeriesPage },
-      { path: "leaderboard", Component: LeaderboardPage },
-      { path: "search", Component: SearchPage },
-      { path: "movie/:movieId", Component: MovieDetailPage },
-      { path: "series/:seriesId", Component: SeriesDetailPage },
-      { path: "login", Component: LoginPage },
-      { path: "register", Component: RegisterPage },
-      { path: "subscription", Component: SubscriptionPage },
-      { path: "watch/movie/:movieId", Component: WatchPage },
-      { path: "watch/episode/:episodeId", Component: WatchPage },
+      { path: "movies", element: lazyElement(MoviesPage) },
+      { path: "series", element: lazyElement(SeriesPage) },
+      { path: "leaderboard", element: lazyElement(LeaderboardPage) },
+      { path: "search", element: lazyElement(SearchPage) },
+      {
+        path: "movie/:movieId",
+        element: lazyElement(MovieDetailPage, <DetailPageSkeleton />),
+      },
+      {
+        path: "series/:seriesId",
+        element: lazyElement(SeriesDetailPage, <DetailPageSkeleton />),
+      },
+      {
+        path: "login",
+        element: lazyElement(LoginPage, <AuthPageSkeleton />),
+      },
+      {
+        path: "register",
+        element: lazyElement(RegisterPage, <AuthPageSkeleton />),
+      },
+      { path: "subscription", element: lazyElement(SubscriptionPage) },
+      {
+        path: "watch/movie/:movieId",
+        element: lazyElement(WatchPage, <WatchPageSkeleton />),
+      },
+      {
+        path: "watch/episode/:episodeId",
+        element: lazyElement(WatchPage, <WatchPageSkeleton />),
+      },
 
       {
         element: <RequireAuth />,
         children: [
-          { path: "wallet", Component: WalletPage },
-          { path: "favorites", Component: FavoritesPage },
-          { path: "history", Component: HistoryPage },
-          { path: "profile", Component: ProfilePage },
+          { path: "wallet", element: lazyElement(WalletPage) },
+          { path: "favorites", element: lazyElement(FavoritesPage) },
+          { path: "history", element: lazyElement(HistoryPage) },
+          { path: "profile", element: lazyElement(ProfilePage) },
         ],
       },
 
-      { path: "*", Component: NotFoundPage },
+      { path: "*", element: lazyElement(NotFoundPage) },
     ],
   },
   {
     path: "/admin",
     element: <RequireAdmin />,
     children: [
-      { index: true, Component: AdminDashboardPage },
-      { path: "content", Component: AdminContentPage },
-      { path: "upload", Component: AdminMovieUploadPage },
-      { path: "movies/:movieId", Component: AdminMovieEditorPage },
-      { path: "series/:seriesId", Component: AdminContentPage },
-      { path: "series/:seriesId/seasons/:seasonId", Component: AdminSeasonEditorPage },
-      { path: "pricing", Component: AdminPricingPage },
-      { path: "users", Component: AdminUsersPage },
-      { path: "transactions", Component: AdminTransactionsPage },
+      {
+        index: true,
+        element: lazyElement(AdminDashboardPage, <AdminDashboardSkeleton />),
+      },
+      { path: "content", element: lazyElement(AdminContentPage) },
+      {
+        path: "upload",
+        element: lazyElement(AdminMovieUploadPage, <AdminEditorSkeleton />),
+      },
+      {
+        path: "movies/:movieId",
+        element: lazyElement(AdminMovieEditorPage, <AdminEditorSkeleton />),
+      },
+      { path: "series/:seriesId", element: lazyElement(AdminContentPage) },
+      {
+        path: "series/:seriesId/seasons/:seasonId",
+        element: lazyElement(AdminSeasonEditorPage, <AdminEditorSkeleton />),
+      },
+      { path: "pricing", element: lazyElement(AdminPricingPage) },
+      { path: "users", element: lazyElement(AdminUsersPage) },
+      { path: "transactions", element: lazyElement(AdminTransactionsPage) },
       { path: "*", element: <Navigate to="/admin" replace /> },
     ],
   },

@@ -1,8 +1,9 @@
 // ZaloPayService — ZaloPay Payment Gateway API v2 integration (Create Order, Query Status, Webhook Callback)
 import crypto from "node:crypto";
+import type { WalletTransaction } from "@prisma/client";
 import { env } from "../config/env";
 import { prisma } from "../config/prisma";
-import { badRequest, forbidden, HttpError, notFound } from "../utils/httpError";
+import { accountLocked, badRequest, HttpError, notFound } from "../utils/httpError";
 import { lockUserWallet } from "../utils/walletLock";
 import { mapTxDTO, type WalletTxDTO } from "./WalletService";
 
@@ -211,7 +212,56 @@ async function finalizeOrderSuccess(
   });
 }
 
+// ZaloPay orders expire after 15 minutes (900 seconds) per ZaloPay v2 gateway specification
+export const ZALOPAY_ORDER_EXPIRE_MS = 15 * 60 * 1000;
+
 let reconcilerRunning = false;
+
+async function markOrderFailedIfPending(params: {
+  recordId: string;
+  userId: string;
+  appTransId: string;
+  failReason: string;
+  fallbackRecord: WalletTransaction;
+  fallbackBalance: number;
+}): Promise<ZaloPayQueryStatusResult> {
+  // Conditional update ensures a concurrent COMPLETED webhook is never overwritten
+  await prisma.walletTransaction.updateMany({
+    where: { id: params.recordId, status: "PENDING" },
+    data: {
+      status: "FAILED",
+      reason: params.failReason,
+    },
+  });
+
+  const [latestRecord, latestUser] = await Promise.all([
+    prisma.walletTransaction.findUnique({ where: { id: params.recordId } }),
+    prisma.user.findUnique({
+      where: { id: params.userId },
+      select: { walletBalance: true },
+    }),
+  ]);
+
+  if (latestRecord?.status === "COMPLETED") {
+    return {
+      status: "COMPLETED",
+      appTransId: params.appTransId,
+      returnMessage: "Giao dịch đã hoàn tất và cộng tiền vào ví.",
+      balance: latestUser?.walletBalance ?? params.fallbackBalance,
+      transaction: mapTxDTO(latestRecord),
+      newlyCredited: false,
+    };
+  }
+
+  return {
+    status: "FAILED",
+    appTransId: params.appTransId,
+    returnMessage: params.failReason,
+    balance: latestUser?.walletBalance ?? params.fallbackBalance,
+    transaction: mapTxDTO(latestRecord ?? params.fallbackRecord),
+    newlyCredited: false,
+  };
+}
 
 export const ZaloPayService = {
   /** POST /api/wallet/zalopay/create — persists PENDING record first, then creates ZaloPay v2 order */
@@ -227,11 +277,12 @@ export const ZaloPayService = {
         email: true,
         walletBalance: true,
         accountStatus: true,
+        banReason: true,
       },
     });
     if (!user) throw notFound("Không tìm thấy người dùng");
     if (user.accountStatus === "LOCKED") {
-      throw forbidden("Tài khoản đã bị khóa");
+      throw accountLocked(user.banReason);
     }
 
     const appId = env.ZALOPAY_APP_ID;
@@ -340,6 +391,7 @@ export const ZaloPayService = {
   async queryOrderStatus(
     userId: string,
     appTransId: string,
+    options?: { cancelIfUnpaid?: boolean | undefined },
   ): Promise<ZaloPayQueryStatusResult> {
     const cleanId = appTransId.trim();
     if (!cleanId) throw badRequest("Thiếu mã giao dịch ZaloPay (appTransId)");
@@ -372,7 +424,7 @@ export const ZaloPayService = {
       return {
         status: "FAILED",
         appTransId: cleanId,
-        returnMessage: "Giao dịch đã thất bại hoặc bị hủy.",
+        returnMessage: record.reason || "Giao dịch đã thất bại hoặc bị hủy.",
         balance: currentBalance,
         transaction: mapTxDTO(record),
         newlyCredited: false,
@@ -389,7 +441,7 @@ export const ZaloPayService = {
       mac,
     });
 
-    // return_code = 1: Paid successfully
+    // return_code = 1: Paid successfully (always takes priority over expiry/cancel)
     if (zpRes.return_code === 1) {
       const finalized = await finalizeOrderSuccess(
         cleanId,
@@ -416,55 +468,51 @@ export const ZaloPayService = {
       };
     }
 
-    // return_code = 2: Failed / Cancelled / Expired (and not still processing)
-    // Use conditional updateMany(status="PENDING") so a concurrent COMPLETED callback is never overwritten
+    // return_code = 2: Failed / Cancelled / Expired on ZaloPay
     if (zpRes.return_code === 2 && !zpRes.is_processing) {
       const failReason =
         zpRes.sub_return_message ||
         zpRes.return_message ||
-        "ZaloPay payment cancelled or failed";
+        "Giao dịch ZaloPay thất bại hoặc đã hủy.";
 
-      await prisma.walletTransaction.updateMany({
-        where: { id: record.id, status: "PENDING" },
-        data: {
-          status: "FAILED",
-          reason: failReason,
-        },
-      });
-
-      const [latestRecord, latestUser] = await Promise.all([
-        prisma.walletTransaction.findUnique({ where: { id: record.id } }),
-        prisma.user.findUnique({
-          where: { id: userId },
-          select: { walletBalance: true },
-        }),
-      ]);
-
-      if (latestRecord?.status === "COMPLETED") {
-        return {
-          status: "COMPLETED",
-          appTransId: cleanId,
-          returnMessage: "Giao dịch đã hoàn tất và cộng tiền vào ví.",
-          balance: latestUser?.walletBalance ?? currentBalance,
-          transaction: mapTxDTO(latestRecord),
-          newlyCredited: false,
-        };
-      }
-
-      return {
-        status: "FAILED",
+      return markOrderFailedIfPending({
+        recordId: record.id,
+        userId,
         appTransId: cleanId,
-        returnMessage:
-          zpRes.sub_return_message ||
-          zpRes.return_message ||
-          "Giao dịch ZaloPay thất bại hoặc đã hủy.",
-        balance: latestUser?.walletBalance ?? currentBalance,
-        transaction: mapTxDTO(latestRecord ?? record),
-        newlyCredited: false,
-      };
+        failReason,
+        fallbackRecord: record,
+        fallbackBalance: currentBalance,
+      });
     }
 
-    // return_code = 3 (or is_processing): Still pending payment on ZaloPay
+    // Explicit user cancellation (or negative redirect status from ZaloPay) after confirming unpaid
+    if (options?.cancelIfUnpaid) {
+      return markOrderFailedIfPending({
+        recordId: record.id,
+        userId,
+        appTransId: cleanId,
+        failReason: "Giao dịch ZaloPay đã bị hủy hoặc không được hoàn tất.",
+        fallbackRecord: record,
+        fallbackBalance: currentBalance,
+      });
+    }
+
+    // ZaloPay Sandbox often keeps unstarted/expired orders at return_code=3 ("Giao dịch chưa được thực hiện").
+    // Mark FAILED once the 15-minute ZaloPay payment window has elapsed (late webhooks still recover FAILED -> COMPLETED).
+    const orderAgeMs = Date.now() - record.createdAt.getTime();
+    if (orderAgeMs >= ZALOPAY_ORDER_EXPIRE_MS) {
+      return markOrderFailedIfPending({
+        recordId: record.id,
+        userId,
+        appTransId: cleanId,
+        failReason:
+          "Đơn thanh toán ZaloPay đã hết hạn (quá 15 phút chưa thanh toán).",
+        fallbackRecord: record,
+        fallbackBalance: currentBalance,
+      });
+    }
+
+    // return_code = 3 (or is_processing) within the 15-minute payment window: still pending
     return {
       status: "PENDING",
       appTransId: cleanId,
@@ -475,6 +523,46 @@ export const ZaloPayService = {
       transaction: mapTxDTO(record),
       newlyCredited: false,
     };
+  },
+
+  /** Reconciles any expired (>15m) PENDING ZaloPay orders belonging to a specific user (called lazily on wallet read). */
+  async reconcileExpiredOrdersForUser(
+    userId: string,
+    candidateOrderIds?: string[],
+  ): Promise<boolean> {
+    const expiredBefore = new Date(Date.now() - ZALOPAY_ORDER_EXPIRE_MS);
+    const expiredOrders = await prisma.walletTransaction.findMany({
+      where: {
+        userId,
+        type: "TOP_UP",
+        status: "PENDING",
+        paymentProvider: "ZALOPAY",
+        externalOrderId: candidateOrderIds?.length
+          ? { in: candidateOrderIds }
+          : { not: null },
+        createdAt: { lte: expiredBefore },
+      },
+      orderBy: { createdAt: "asc" },
+      take: 10,
+      select: { externalOrderId: true },
+    });
+
+    if (expiredOrders.length === 0) return false;
+
+    let changed = false;
+    for (const order of expiredOrders) {
+      if (!order.externalOrderId) continue;
+      try {
+        const res = await this.queryOrderStatus(userId, order.externalOrderId);
+        if (res.status !== "PENDING") changed = true;
+      } catch (err) {
+        console.warn(
+          `[ZaloPay] Lazy expiry check failed for ${order.externalOrderId}:`,
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+    return changed;
   },
 
   /** POST /api/wallet/zalopay/callback — Server-to-Server webhook from ZaloPay (verified with KEY2) */

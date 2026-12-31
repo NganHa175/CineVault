@@ -10,6 +10,7 @@ router.post("/google", AuthController.google);
 router.post("/forgot-password", AuthController.forgotPassword);
 router.post("/reset-password", AuthController.resetPassword);
 router.get("/me", requireAuth, AuthController.me);
+router.get("/session-events", requireAuth, AuthController.sessionEvents);
 router.patch("/profile", requireAuth, AuthController.updateProfile);
 router.post("/change-password", requireAuth, AuthController.changePassword);
 

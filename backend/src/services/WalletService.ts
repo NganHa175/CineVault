@@ -5,6 +5,10 @@ import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { notFound } from "../utils/httpError";
 import { lockUserWallet } from "../utils/walletLock";
+import {
+  ZALOPAY_ORDER_EXPIRE_MS,
+  ZaloPayService,
+} from "./ZaloPayService";
 
 export interface WalletTxDTO {
   id: string;
@@ -51,20 +55,57 @@ export function mapTxDTO(t: WalletTransaction): WalletTxDTO {
   };
 }
 
+function getExpiredPendingZaloPayIds(rows: WalletTransaction[]): string[] {
+  const cutoff = Date.now() - ZALOPAY_ORDER_EXPIRE_MS;
+  return rows
+    .filter(
+      (r) =>
+        r.type === "TOP_UP" &&
+        r.status === "PENDING" &&
+        r.paymentProvider === "ZALOPAY" &&
+        Boolean(r.externalOrderId) &&
+        r.createdAt.getTime() <= cutoff,
+    )
+    .map((r) => r.externalOrderId as string);
+}
+
 export const WalletService = {
   // GET /api/wallet — số dư + 5 giao dịch gần nhất
   async overview(userId: string) {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { walletBalance: true },
-    });
+    let [user, recent] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { walletBalance: true },
+      }),
+      prisma.walletTransaction.findMany({
+        where: { userId },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      }),
+    ]);
     if (!user) throw notFound("Không tìm thấy người dùng");
 
-    const recent = await prisma.walletTransaction.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
-      take: 5,
-    });
+    const expiredIds = getExpiredPendingZaloPayIds(recent);
+    if (expiredIds.length > 0) {
+      const changed = await ZaloPayService.reconcileExpiredOrdersForUser(
+        userId,
+        expiredIds,
+      );
+      if (changed) {
+        [user, recent] = await Promise.all([
+          prisma.user.findUnique({
+            where: { id: userId },
+            select: { walletBalance: true },
+          }),
+          prisma.walletTransaction.findMany({
+            where: { userId },
+            orderBy: { createdAt: "desc" },
+            take: 5,
+          }),
+        ]);
+        if (!user) throw notFound("Không tìm thấy người dùng");
+      }
+    }
 
     return {
       balance: user.walletBalance,
@@ -96,7 +137,7 @@ export const WalletService = {
       ...(safeType ? { type: safeType } : {}),
     };
 
-    const [rows, total] = await Promise.all([
+    let [rows, total] = await Promise.all([
       prisma.walletTransaction.findMany({
         where,
         orderBy: { createdAt: "desc" },
@@ -105,6 +146,22 @@ export const WalletService = {
       }),
       prisma.walletTransaction.count({ where }),
     ]);
+
+    const expiredIds = getExpiredPendingZaloPayIds(rows);
+    if (expiredIds.length > 0) {
+      const changed = await ZaloPayService.reconcileExpiredOrdersForUser(
+        userId,
+        expiredIds,
+      );
+      if (changed) {
+        rows = await prisma.walletTransaction.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          skip: (page - 1) * limit,
+          take: limit,
+        });
+      }
+    }
 
     return {
       transactions: rows.map(mapTxDTO),

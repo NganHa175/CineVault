@@ -32,7 +32,7 @@ function extractToken(req: Request): string | null {
 type ResolvedUser =
   | { status: "ok"; user: AuthUser }
   | { status: "invalid" }
-  | { status: "locked" };
+  | { status: "locked"; banReason: string | null };
 
 // Xác thực token rồi đối chiếu DB: tài khoản bị xóa/khóa/đổi quyền có hiệu lực NGAY, không chờ token hết hạn
 async function resolveUser(token: string): Promise<ResolvedUser> {
@@ -45,10 +45,12 @@ async function resolveUser(token: string): Promise<ResolvedUser> {
 
   const dbUser = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, accountStatus: true },
+    select: { id: true, role: true, accountStatus: true, banReason: true },
   });
   if (!dbUser) return { status: "invalid" };
-  if (dbUser.accountStatus === "LOCKED") return { status: "locked" };
+  if (dbUser.accountStatus === "LOCKED") {
+    return { status: "locked", banReason: dbUser.banReason };
+  }
   return { status: "ok", user: { userId: dbUser.id, role: dbUser.role } };
 }
 
@@ -61,16 +63,19 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
   if (result.status === "invalid") {
     return next(unauthorized("Token hết hạn hoặc không hợp lệ"));
   }
-  if (result.status === "locked") return next(accountLocked());
+  if (result.status === "locked") return next(accountLocked(result.banReason));
   req.user = result.user;
   next();
 }
 
-// Tùy chọn: nếu có token hợp lệ (và tài khoản đang hoạt động) thì gắn user, không thì xem như khách
+// Tùy chọn: nếu có token hợp lệ (và tài khoản đang hoạt động) thì gắn user; nếu tài khoản đã bị khóa → trả 403 để forced logout ngay
 export async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (token) {
     const result = await resolveUser(token);
+    if (result.status === "locked") {
+      return next(accountLocked(result.banReason));
+    }
     if (result.status === "ok") req.user = result.user;
   }
   next();

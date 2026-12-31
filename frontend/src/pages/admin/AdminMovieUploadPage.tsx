@@ -39,7 +39,7 @@ import {
   UploadAbortedError,
   type ChunkUploadProgress,
 } from "@/lib/chunkedUpload";
-import { formatVND } from "@/lib/format";
+import { formatGenreLabel, formatVND } from "@/lib/format";
 import { getErrorMessage } from "@/services/apiClient";
 import { getPricingSettings, uploadMovieApi } from "@/services/adminService";
 import {
@@ -1083,7 +1083,7 @@ export default function AdminMovieUploadPage() {
                       }`}
                     >
                       {selected && <Check className="mr-1 inline h-3 w-3" />}
-                      {genre}
+                      {formatGenreLabel(genre)}
                     </button>
                   );
                 })}

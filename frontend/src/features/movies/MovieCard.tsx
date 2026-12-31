@@ -25,9 +25,9 @@ export default function MovieCard({ item, type, onUnlock, showProgress, progress
 
   const accessMode = isMovie ? movie!.accessMode : series!.defaultAccessMode;
   const resolvedPrice = isMovie ? movie!.resolvedPrice : 0;
-  const contentId = item.id;
 
-  const access = getAccess(contentId);
+  // Series unlocks are granted per episodeId, not per seriesId
+  const access = isMovie ? getAccess(item.id) : undefined;
   const isLocked = accessMode === "LOCKED" && !hasPremium && !access;
   const isFree = accessMode === "FREE";
 

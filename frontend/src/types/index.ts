@@ -10,6 +10,8 @@ export interface User {
   avatar?: string;
   role: UserRole;
   accountStatus: AccountStatus;
+  banReason?: string | null;
+  bannedAt?: string | null;
   walletBalance: number; // VND
   premium: {
     status: PremiumStatus;

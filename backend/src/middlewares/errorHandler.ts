@@ -26,9 +26,11 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
   }
 
   if (err instanceof HttpError) {
-    return res
-      .status(err.status)
-      .json(err.code ? { message: err.message, code: err.code } : { message: err.message });
+    return res.status(err.status).json({
+      message: err.message,
+      ...(err.code ? { code: err.code } : {}),
+      ...(err.details ?? {}),
+    });
   }
 
   if ((err as { name?: string }).name === "MulterError") {

@@ -22,6 +22,7 @@ import {
   SkeletonImage,
 } from "@/components/ui/Skeleton";
 import { resolveMediaUrl } from "@/lib/mediaUrl";
+import { formatGenreLabel } from "@/lib/format";
 import TrailerModal from "@/features/movies/TrailerModal";
 import UnlockModal from "@/features/movies/UnlockModal";
 import MovieCard from "@/features/movies/MovieCard";
@@ -177,7 +178,7 @@ export default function MovieDetailPage() {
                   key={g}
                   className="text-xs font-medium px-2 py-0.5 rounded-full bg-muted border border-border text-muted-foreground"
                 >
-                  {g}
+                  {formatGenreLabel(g)}
                 </span>
               ))}
               {hasPremium && movie.accessMode === "LOCKED" && <PremiumBadge />}

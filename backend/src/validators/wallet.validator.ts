@@ -12,6 +12,7 @@ export const topUpSchema = z.object({
 
 export const zaloPayQuerySchema = z.object({
   appTransId: z.string().trim().min(1, "Thiếu mã đơn hàng ZaloPay"),
+  cancelIfUnpaid: z.boolean().optional(),
 });
 
 export const unlockSchema = z.object({

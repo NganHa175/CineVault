@@ -12,6 +12,7 @@ import {
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
+  PutBucketCorsCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
@@ -216,21 +217,47 @@ export const StorageService = {
     return env.S3_ENDPOINT;
   },
 
-  /** Ensure target S3 bucket exists (idempotent). */
+  /** Ensure target S3 bucket exists and has CORS enabled (idempotent). */
   async ensureBucket(): Promise<void> {
     if (!this.isS3Enabled() || bucketEnsured) return;
     const client = getClient();
     try {
       await client.send(new HeadBucketCommand({ Bucket: env.S3_BUCKET }));
-      bucketEnsured = true;
     } catch (err) {
       if (isNotFoundError(err)) {
         await client.send(new CreateBucketCommand({ Bucket: env.S3_BUCKET }));
-        bucketEnsured = true;
-        return;
+      } else {
+        throw err;
       }
-      throw err;
     }
+
+    // Best-effort CORS setup so direct browser Pre-signed URLs & future HLS/subtitles work cleanly
+    await client
+      .send(
+        new PutBucketCorsCommand({
+          Bucket: env.S3_BUCKET,
+          CORSConfiguration: {
+            CORSRules: [
+              {
+                AllowedHeaders: ["*"],
+                AllowedMethods: ["GET", "HEAD"],
+                AllowedOrigins: ["*"],
+                ExposeHeaders: [
+                  "Accept-Ranges",
+                  "Content-Length",
+                  "Content-Range",
+                  "Content-Type",
+                  "ETag",
+                ],
+                MaxAgeSeconds: 3600,
+              },
+            ],
+          },
+        }),
+      )
+      .catch(() => undefined);
+
+    bucketEnsured = true;
   },
 
   /**

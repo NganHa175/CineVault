@@ -1,12 +1,41 @@
 // Lỗi có kèm mã HTTP: ném ở đâu cũng được, errorHandler sẽ bắt và trả về client
+export const SUPPORT_CONTACT_EMAIL = "support@cinevault.vn";
+const DEFAULT_BAN_REASON = "violating our Terms of Service";
+
+export interface AccountLockedPayload {
+  message: string;
+  code: "ACCOUNT_LOCKED";
+  banReason: string;
+  contactEmail: string;
+}
+
+export function buildAccountLockedPayload(
+  banReason?: string | null,
+): AccountLockedPayload {
+  const cleanReason = banReason?.trim() || DEFAULT_BAN_REASON;
+  return {
+    message: `Your account has been banned for ${cleanReason}. Please contact ${SUPPORT_CONTACT_EMAIL} to appeal or request an account review.`,
+    code: "ACCOUNT_LOCKED",
+    banReason: cleanReason,
+    contactEmail: SUPPORT_CONTACT_EMAIL,
+  };
+}
+
 export class HttpError extends Error {
   status: number;
   code?: string | undefined;
+  details?: Record<string, unknown> | undefined;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -18,8 +47,13 @@ export const unauthorized = (message = "Chưa đăng nhập hoặc token không 
 export const forbidden = (message = "Bạn không có quyền thực hiện thao tác này") =>
   new HttpError(403, message);
 
-export const accountLocked = () =>
-  new HttpError(403, "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.", "ACCOUNT_LOCKED");
+export const accountLocked = (banReason?: string | null) => {
+  const payload = buildAccountLockedPayload(banReason);
+  return new HttpError(403, payload.message, payload.code, {
+    banReason: payload.banReason,
+    contactEmail: payload.contactEmail,
+  });
+};
 
 export const notFound = (message = "Không tìm thấy dữ liệu") => new HttpError(404, message);
 

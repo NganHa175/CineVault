@@ -78,6 +78,8 @@ model User {
   avatarUrl     String?
   role          UserRole      @default(USER)
   accountStatus AccountStatus @default(ACTIVE)
+  banReason     String?
+  bannedAt      DateTime?
 
   // Số dư ví (VND). Thêm CHECK (wallet_balance >= 0) bằng SQL thô, xem docs.
   walletBalance Int @default(0)

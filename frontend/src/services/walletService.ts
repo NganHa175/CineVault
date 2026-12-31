@@ -62,9 +62,23 @@ export async function createZaloPayOrderApi(
 
 export async function queryZaloPayOrderApi(
   appTransId: string,
+  options?: { cancelIfUnpaid?: boolean },
 ): Promise<ZaloPayQueryStatusResponse> {
   const { data } = await apiClient.post<ZaloPayQueryStatusResponse>(
     "/wallet/zalopay/query",
+    {
+      appTransId,
+      ...(options?.cancelIfUnpaid ? { cancelIfUnpaid: true } : {}),
+    },
+  );
+  return data;
+}
+
+export async function cancelZaloPayOrderApi(
+  appTransId: string,
+): Promise<ZaloPayQueryStatusResponse> {
+  const { data } = await apiClient.post<ZaloPayQueryStatusResponse>(
+    "/wallet/zalopay/cancel",
     { appTransId },
   );
   return data;

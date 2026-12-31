@@ -1,6 +1,7 @@
 // AuthController — register, login, Google OAuth, current user, profile & password flows
 import type { Request, Response } from "express";
 import { AuthService } from "../services/AuthService";
+import { SessionEventService } from "../services/SessionEventService";
 import { parse } from "../utils/validate";
 import {
   changePasswordSchema,
@@ -43,6 +44,11 @@ export const AuthController = {
   async me(req: Request, res: Response) {
     const user = await AuthService.me(req.user!.userId);
     res.json(user);
+  },
+
+  // GET /api/auth/session-events (SSE stream for real-time forced logout when banned)
+  sessionEvents(req: Request, res: Response) {
+    SessionEventService.subscribe(req.user!.userId, res);
   },
 
   // PATCH /api/auth/profile

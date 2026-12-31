@@ -35,6 +35,7 @@ import { toast } from "sonner";
 import Button from "@/components/ui/Button";
 import { AdminEditorSkeleton } from "@/components/ui/Skeleton";
 import ImdbLookupBox from "@/features/admin/ImdbLookupBox";
+import { formatGenreLabel } from "@/lib/format";
 import {
   buildFileFingerprint,
   cancelChunkUploadSession,
@@ -1287,7 +1288,7 @@ function MovieEditorForm({
                       }`}
                     >
                       {selected && <Check className="mr-1 inline h-3 w-3" />}
-                      {genre}
+                      {formatGenreLabel(genre)}
                     </button>
                   );
                 })}
